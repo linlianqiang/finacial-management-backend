@@ -1,0 +1,215 @@
+# VS Code REST Client / IntelliJ HTTP Client
+# 先调用 auth-api.http 登录，复制 accessToken；按顺序创建后替换下面的资源 ID。
+@baseUrl = http://localhost:8080/api
+@token = replace-with-owner-access-token
+@memberToken = replace-with-member-access-token
+@bookId = replace-with-book-id
+@accountId = replace-with-account-id
+@targetAccountId = replace-with-target-account-id
+@entryId = replace-with-entry-id
+@invitationId = replace-with-invitation-id
+@inviteToken = replace-with-invitation-token
+@memberId = replace-with-member-user-id
+
+### 字典、分类与账户类型
+GET {{baseUrl}}/metadata
+Authorization: Bearer {{token}}
+
+### 新建共享账本（个人账本 kind=PERSONAL）
+POST {{baseUrl}}/books
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"name":"我们的家","kind":"SHARED"}
+
+### 账本列表：包括本月收支、默认标记
+GET {{baseUrl}}/books?includeArchived=false
+Authorization: Bearer {{token}}
+
+### 账本详情
+GET {{baseUrl}}/books/{{bookId}}
+Authorization: Bearer {{token}}
+
+### 账本改名
+PUT {{baseUrl}}/books/{{bookId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"name":"家庭生活","kind":"SHARED"}
+
+### 登记储蓄账户，保存返回的 id 到 accountId
+POST {{baseUrl}}/accounts
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"name":"招商储蓄卡","type":"DEBIT_CARD","openingBalance":30000,"openingDebt":0,"openingDate":"2026-11-01"}
+
+### 登记信用卡，保存返回的 id 到 targetAccountId
+POST {{baseUrl}}/accounts
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"name":"信用卡","type":"CREDIT_CARD","openingBalance":0,"openingDebt":4000,"openingDate":"2026-11-01","billDay":10,"repaymentDay":28}
+
+### 本人独立账户列表
+GET {{baseUrl}}/accounts
+Authorization: Bearer {{token}}
+
+### 账户详情及净资产
+GET {{baseUrl}}/accounts/{{accountId}}
+Authorization: Bearer {{token}}
+
+### 更新账户名称（余额不允许直接覆盖）
+PUT {{baseUrl}}/accounts/{{accountId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"name":"家庭储蓄卡"}
+
+### 保存支出：同一次提交重试复用 key；新的一笔请换 key
+POST {{baseUrl}}/entries
+Authorization: Bearer {{token}}
+Idempotency-Key: demo-lunch-20261110-001
+Content-Type: application/json
+
+{"bookId":"{{bookId}}","accountId":"{{accountId}}","type":"EXPENSE","amount":"32.00","category":"餐饮","date":"2026-11-10","note":"午餐"}
+
+### 保存收入
+POST {{baseUrl}}/entries
+Authorization: Bearer {{token}}
+Idempotency-Key: demo-salary-20261105-001
+Content-Type: application/json
+
+{"bookId":"{{bookId}}","accountId":"{{accountId}}","type":"INCOME","amount":"12000.00","category":"工资","date":"2026-11-05","note":"工资"}
+
+### 转账/信用卡还本金，不计收支
+POST {{baseUrl}}/entries
+Authorization: Bearer {{token}}
+Idempotency-Key: demo-repayment-20261110-001
+Content-Type: application/json
+
+{"bookId":"{{bookId}}","accountId":"{{accountId}}","targetAccountId":"{{targetAccountId}}","type":"TRANSFER","amount":"500.00","date":"2026-11-10","note":"信用卡还款"}
+
+### 未归属支出：仅本人可见，不影响资产
+POST {{baseUrl}}/entries
+Authorization: Bearer {{token}}
+Idempotency-Key: demo-unassigned-20261110-001
+Content-Type: application/json
+
+{"type":"EXPENSE","amount":"20.00","category":"其他","date":"2026-11-10","note":"咖啡"}
+
+### 本人月账单明细（包含本人有权访问的共享记录）
+GET {{baseUrl}}/entries?month=2026-11&page=1&size=20
+Authorization: Bearer {{token}}
+
+### 整个账本的明细
+GET {{baseUrl}}/entries?bookId={{bookId}}&month=2026-11&page=1&size=20
+Authorization: Bearer {{token}}
+
+### 仅未归属明细
+GET {{baseUrl}}/entries?unassigned=true&page=1&size=20
+Authorization: Bearer {{token}}
+
+### 流水详情，读取 version 用于后续修改
+GET {{baseUrl}}/entries/{{entryId}}
+Authorization: Bearer {{token}}
+
+### 修改流水：这里演示原 version=1 的支出
+PUT {{baseUrl}}/entries/{{entryId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"bookId":"{{bookId}}","accountId":"{{accountId}}","type":"EXPENSE","amount":"35.00","category":"餐饮","date":"2026-11-10","note":"午餐修改","version":1}
+
+### 本人月度收支（不包含转账）
+GET {{baseUrl}}/statistics/monthly?month=2026-11
+Authorization: Bearer {{token}}
+
+### 账本所有成员月度收支
+GET {{baseUrl}}/statistics/monthly?month=2026-11&bookId={{bookId}}
+Authorization: Bearer {{token}}
+
+### 年度汇总，返回 12 个月
+GET {{baseUrl}}/statistics/yearly?year=2026
+Authorization: Bearer {{token}}
+
+### 查看默认账本与主题
+GET {{baseUrl}}/profile/settings
+Authorization: Bearer {{token}}
+
+### 设置默认账本与主题（取消默认时 defaultBookId 传 null）
+PUT {{baseUrl}}/profile/settings
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"defaultBookId":"{{bookId}}","theme":"DARK"}
+
+### 生成单次邀请，复制 id、token 到 invitationId、inviteToken
+POST {{baseUrl}}/books/{{bookId}}/invitations
+Authorization: Bearer {{token}}
+
+### 创建者查看邀请状态
+GET {{baseUrl}}/books/{{bookId}}/invitations
+Authorization: Bearer {{token}}
+
+### 被邀请人预览（使用另一个用户的 Token）
+POST {{baseUrl}}/invitations/preview
+Authorization: Bearer {{memberToken}}
+Content-Type: application/json
+
+{"token":"{{inviteToken}}"}
+
+### 被邀请人确认接受
+POST {{baseUrl}}/invitations/accept
+Authorization: Bearer {{memberToken}}
+Content-Type: application/json
+
+{"token":"{{inviteToken}}"}
+
+### 查看成员
+GET {{baseUrl}}/books/{{bookId}}/members
+Authorization: Bearer {{token}}
+
+### 创建者查看变更审计
+GET {{baseUrl}}/books/{{bookId}}/audits?page=1&size=20
+Authorization: Bearer {{token}}
+
+### 提交反馈
+POST {{baseUrl}}/feedback
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"content":"希望增加更详细的分类统计"}
+
+### 查看本人反馈
+GET {{baseUrl}}/feedback?page=1&size=20
+Authorization: Bearer {{token}}
+
+### 以下为独立生命周期操作，按需执行
+### 撤销待接受的邀请（已接受的邀请返回 409）
+DELETE {{baseUrl}}/books/{{bookId}}/invitations/{{invitationId}}
+Authorization: Bearer {{token}}
+
+### 移除成员（不能移除创建者）
+DELETE {{baseUrl}}/books/{{bookId}}/members/{{memberId}}
+Authorization: Bearer {{token}}
+
+### 删除流水，version 必须匹配当前值
+DELETE {{baseUrl}}/entries/{{entryId}}?version=2&confirm=true
+Authorization: Bearer {{token}}
+
+### 归档账本
+POST {{baseUrl}}/books/{{bookId}}/archive
+Authorization: Bearer {{token}}
+
+### 恢复账本
+POST {{baseUrl}}/books/{{bookId}}/restore
+Authorization: Bearer {{token}}
+
+### 删除没有历史流水的账户（示例账户已有流水将返回 409）
+DELETE {{baseUrl}}/accounts/{{accountId}}?confirm=true
+Authorization: Bearer {{token}}
+
+### 删除空账本（含历史流水时返回 409，请改用归档）
+DELETE {{baseUrl}}/books/{{bookId}}?confirm=true
+Authorization: Bearer {{token}}

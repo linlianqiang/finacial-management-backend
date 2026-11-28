@@ -1,0 +1,37 @@
+server:
+  port: ${SERVER_PORT:8080}
+  error:
+    include-message: never
+    include-stacktrace: never
+spring:
+  config:
+    import: optional:file:.env[.properties]
+  application:
+    name: youshu-backend
+  datasource:
+    url: ${DB_URL:jdbc:mysql://124.222.78.245:3306/financial?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&preserveInstants=true}
+    username: ${DB_USERNAME:financial}
+    password: ${DB_PASSWORD:}
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:schema-${DB_PLATFORM:mysql}.sql
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+youshu:
+  wechat:
+    app-id: ${WECHAT_APP_ID:}
+    app-secret: ${WECHAT_APP_SECRET:}
+  auth:
+    token-ttl: 7d
+
+logging:
+  level:
+    com.youshu: INFO
+  file:
+    name: ${LOG_FILE:logs/backend.log}
+  logback:
+    rollingpolicy:
+      max-file-size: 10MB
+      max-history: 7

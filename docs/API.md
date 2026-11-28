@@ -1,0 +1,272 @@
+# 有数 API 对接文档
+
+## 通用约定
+
+- 根地址：`http://localhost:8080/api`；生产环境使用 HTTPS。
+- 除微信登录外均需 `Authorization: Bearer <accessToken>`。
+- JSON 成功响应：`{"code":"OK","message":"成功","data":...}`。删除、退出、撤销等无返回内容的操作 `data=null`。
+- 金额单位为**元**，最多两位小数；后端转换成整数分计算及保存。金额可传 JSON 数字或十进制字符串，前端避免二进制浮点金额运算。
+- 日期为 `yyyy-MM-dd`，月份为 `yyyy-MM`；业务时区为 `Asia/Shanghai`。时间戳采用带时区的 ISO 8601 格式。
+- ID 为服务端返回的不透明字符串，不要使用设计稿的 `personal`、`family` 等演示 ID。
+- 分页从 `page=1` 开始，默认 `size=20`、最多 100。分页响应为 `{items,total,page,size}`。`total` 为全量匹配数量，不是当前页长度。
+- 请求未知字段会返回 400。可选 ID 用 `null` 或省略表示未设置，不使用空字符串。
+- 删除账本、账户、流水必须传 `confirm=true`，由前端二次确认后调用。
+
+## 页面与接口
+
+| 设计稿页面 | 接口 |
+| --- | --- |
+| 微信登录/退出 | `POST /auth/wechat/login`、`POST /auth/logout`、`GET /auth/me` |
+| 账单首页 | `GET /statistics/monthly`、`GET /entries` |
+| 账本列表与详情 | `GET/POST /books`、`GET/PUT/DELETE /books/{id}`、归档/恢复 |
+| 记一笔 | `GET /metadata`、`GET /accounts`、`POST /entries` |
+| 账户登记 | `POST /accounts`、账户查询/改名/删除 |
+| 共享管理 | 成员、邀请预览/接受/撤销、操作审计 |
+| 默认账本、主题 | `GET/PUT /profile/settings` |
+| 意见反馈 | `POST/GET /feedback` |
+| 年度汇总（扩展） | `GET /statistics/yearly` |
+
+本次仅实现后端 API；`assets/preview.html` 仍为静态演示，未绑定真实请求。
+
+## 登录
+
+`POST /auth/wechat/login`：`{"code":"wx.login 的临时 code"}`，返回 `accessToken,tokenType,expiresIn,expiresAt,user`。
+
+`GET /auth/me`：返回 `{id,nickname}`。`POST /auth/logout` 立即注销当前 Token，其他会话不受影响。完整微信配置及调用示例见 [README](../README.md)。
+
+## 字典
+
+`GET /metadata` 返回 `expenseCategories,incomeCategories,accountTypes,bookKinds,entryTypes,currency,timezone`。
+
+| 枚举 | 值 |
+| --- | --- |
+| 账本类型 kind | `PERSONAL` 个人、`SHARED` 共享 |
+| 账户 type | `DEBIT_CARD` 储蓄卡、`CREDIT_CARD` 信用卡、`CASH` 现金、`DIGITAL` 微信/支付宝、`INVESTMENT` 投资、`LIABILITY` 贷款/借入、`RECEIVABLE` 借出 |
+| 流水 type | `INCOME` 收入、`EXPENSE` 支出、`TRANSFER` 转账/还本金 |
+| 支出 category | `餐饮`、`购物`、`日用`、`交通`、`蔬菜瓜果`、`零食`、`娱乐`、`服饰`、`汽车`、`书籍`、`礼物`、`礼金` |
+| 收入 category | `工资`、`奖金`、`收益`、`其他` |
+| theme | `LIGHT`、`DARK` |
+
+## 账本
+
+| 方法 | 路径 | 参数与行为 |
+| --- | --- | --- |
+| GET | `/books?includeArchived=false` | 当前用户有权限的账本列表；含本月收支、成员数、默认标记 |
+| POST | `/books` | `{name,kind}`，名称必填，最多 20 字 |
+| GET | `/books/{id}` | 账本详情 |
+| PUT | `/books/{id}` | `{name,kind}`；创建者改名，kind 必须与原类型相同 |
+| POST | `/books/{id}/archive` | 创建者归档；冻结写入、清除所有成员对应默认账本、撤销待接受邀请 |
+| POST | `/books/{id}/restore` | 创建者恢复；不自动恢复默认设置和已撤销邀请 |
+| DELETE | `/books/{id}?confirm=true` | 创建者删除无任何历史流水的空账本 |
+
+详情包含 `id,name,kind,ownerId,role,archived,createdAt,memberCount,isDefault,currentMonth`。
+
+`assets={totalAssets,totalDebt,netAssets}`，其中净资产为余额总和减去待还负债总和。`currentMonth={income,expense,net,entryCount,month}`，统计该账本所有成员的收支。
+
+新用户自动创建默认“生活开支账本”。账户独立归用户所有，共享账本不会共享账户。
+
+## 账户
+
+| 方法 | 路径 | 参数与权限 |
+| --- | --- | --- |
+| GET | `/accounts` | 读取本人所有独立账户 |
+| POST | `/accounts` | 为当前用户登记独立账户 |
+| GET | `/accounts/{id}` | 仅账户所有者读取 |
+| PUT | `/accounts/{id}` | 账户所有者编辑，字段见下方账户编辑扩展 |
+| DELETE | `/accounts/{id}?confirm=true` | 账户所有者删除无历史流水账户；包括已软删除流水也算历史 |
+
+登记示例：
+
+```json
+{
+  "name": "招商信用卡 · 尾号8821",
+  "type": "CREDIT_CARD",
+  "openingBalance": 0,
+  "openingDebt": 4000,
+  "openingDate": "2026-11-01",
+  "billDay": 10,
+  "repaymentDay": 28
+}
+```
+
+- 名称最多 30 字；期初资产及负债各在 0—999999999 元之间，允许分别登记，均为正数或零。
+- 期初日期不得晚于今天。账户属于当前用户，与账本无关；类型不可修改，其余登记字段可编辑，金额修改后重算历史流水。
+- `billDay/repaymentDay` 可为空；只允许信用卡设置 1—31。此处保存用户填写的日期设置，不自动获取银行账单。
+- 返回 `id,bookId,name,type,openingBalance,openingDebt,balance,debt,openingDate,billDay,repaymentDay,netAssets,createdAt`。
+- 期初登记不产生收入或支出。投资账户为手工记账余额，不自动获取股票行情。
+
+## 流水与转账
+
+| 方法 | 路径 | 参数 |
+| --- | --- | --- |
+| GET | `/entries` | 可选 `bookId,month,unassigned,page,size` |
+| POST | `/entries` | 创建流水，建议携带 `Idempotency-Key` 请求头 |
+| GET | `/entries/{id}` | 当前有权访问的有效流水 |
+| PUT | `/entries/{id}` | 完整更新流水字段，必须传当前 `version` |
+| DELETE | `/entries/{id}?version=1&confirm=true` | 软删除并重算账户余额；保留历史和审计 |
+
+创建收支：
+
+```json
+{
+  "bookId": "账本ID",
+  "accountId": "当前用户账户ID",
+  "type": "EXPENSE",
+  "amount": "32.00",
+  "category": "餐饮",
+  "date": "2026-11-10",
+  "note": "午餐"
+}
+```
+
+创建转账/还本金：
+
+```json
+{
+  "bookId": "可选的账单归属账本ID",
+  "accountId": "转出账户ID",
+  "targetAccountId": "转入账户或信用卡ID",
+  "type": "TRANSFER",
+  "amount": "500.00",
+  "date": "2026-11-10",
+  "note": "信用卡还款"
+}
+```
+
+bookId 与 accountId 独立可选；不选账本的流水仅本人可见，仍可选择本人账户。也允许已选账本但不选账户，此时只统计收支、不影响资产。
+
+- 金额 0.01—99999999 元；备注最多 100 字；日期不晚于今天，不早于涉及账户的期初日期。
+- 收支分类必须匹配类型；转账不传 category，收支不传 targetAccountId。
+- 转账必须选两个不同账户，并且两个账户都属于调用者；如指定账本，调用者须为其成员且账本未归档。
+- 资产类账户收入增加余额、支出减少余额。不得造成当前或历史时点余额不足；资产账户的独立期初负债保持不变。
+- 信用卡及贷款类账户：支出先使用自有余额，再增加欠款；收入或转入先抵扣欠款，多余部分增加余额。信用卡可用额度不计资产。
+- 转账及还本金不计收支；退款若按 INCOME 登记则计收入。余额与负债在同一事务内更新。
+- 历史修改或删除会按流水日期、创建时间、ID 顺序重新核算受影响账户；任何一侧失败，流水与所有余额均回滚。
+- 普通成员只能改删自己记录的流水；账本创建者可以改删本账本流水，但涉及账户时还须拥有这些账户，所有操作留审计。修改不改变原记录人。
+- 已归属流水不可迁移到其他账本；未归属流水可由记录人补充归属和账户。补充归属更新原记录，不重复计入统计。
+- 返回 `id,bookId,accountId,targetAccountId,recorderId,type,amount,category,entryDate,note,version,deleted,createdAt,updatedAt`；列表另含 `bookName,accountName,recorderName`。注意：请求日期字段为 `date`，响应为 `entryDate`。
+- 修改需读取当前版本再提交完整请求体并加 `version`。过期版本返回 409，避免覆盖他人更新。
+
+`Idempotency-Key` 为客户端每次新记账生成的 8—128 位字母/数字/短横线/下划线（推荐 UUID）。同一用户、同一键、相同请求重试只返回原流水的当前状态，不再次记账；同键不同请求返回 409。该键只对新建流水生效；未传该头的重复 POST 将创建不同流水。原流水已删除或已失去访问权限时重试返回 404。
+
+列表范围：未传 bookId 时仅返回本人记录且当前仍有访问权限的流水；`unassigned=true` 进一步筛选未归属，不可同时传 bookId。传 bookId 时显示该账本全部成员的流水及转入记录。成员离开账本后不再读取该账本历史，账本中保留原记录。
+
+转账仅归属于显式指定的账本，不影响收支合计。共享成员可查看账单金额，但他人账户 ID、名称会隐藏；修改或删除涉及账户的流水必须拥有涉及的全部账户，即使是账本创建者也不能改动他人的账户余额。
+
+## 月账单与年度统计
+
+`GET /statistics/monthly?month=2026-11[&bookId=...]`
+
+```json
+{"income":12000.00,"expense":3280.00,"net":8720.00,"entryCount":7,"month":"2026-11"}
+```
+
+`GET /statistics/yearly?year=2026[&bookId=...]` 返回 `income,expense,net,entryCount,year,months`，months 固定 12 个月，没有流水的月份为零。
+
+不传 bookId 按当前用户记录人统计，含未归属流水；传 bookId 按有权限的整个账本统计。转账、还本金、期初登记、已删除流水不计入收支及 entryCount。`/entries` 列表包含转账，所以列表 total 可与收支 entryCount 不同。前端按 entryDate 分组即可实现设计稿的每日明细。
+
+## 共享邀请、成员和审计
+
+| 方法 | 路径 | 行为 |
+| --- | --- | --- |
+| GET | `/books/{id}/members` | 当前成员查看 `{userId,nickname,role,joinedAt}` 列表 |
+| DELETE | `/books/{id}/members/{userId}` | 创建者移除成员，或成员移除自己；创建者不能退出；归档账本先恢复 |
+| POST | `/books/{id}/invitations` | 创建者为任意未归档账本生成单次、7 天有效邀请 |
+| GET | `/books/{id}/invitations` | 创建者查看邀请状态，不返回邀请 Token |
+| DELETE | `/books/{id}/invitations/{invitationId}` | 创建者撤销待接受邀请 |
+| POST | `/invitations/preview` | `{token}` 查看邀请的账本名称、状态和有效期；仍不获得账本内容 |
+| POST | `/invitations/accept` | `{token}` 当前登录用户接受邀请，加入为 MEMBER，返回账本详情 |
+| GET | `/books/{id}/audits?page=1&size=20` | 创建者查看分页审计，含 actorId、action、entityId、before、after、createdAt |
+
+生成邀请响应为 `{id,bookId,token,expiresAt,status}`，Token 仅生成时返回，数据库保存摘要。前端将 Token 放入小程序分享页面的参数，由接收者登录、预览并主动确认接受；后端不会读取微信好友或主动发送消息。
+
+邀请状态为 `PENDING/ACCEPTED/REVOKED/EXPIRED`。一个邀请只能加入一个用户，已在账本中的用户不能消耗邀请。权限不会在生成邀请时提前授予。移除成员会立即撤销该账本权限和对应默认设置，但不删流水、不注销该成员在其他账本的登录会话。
+
+审计记录同时保留转账两侧的变更，按读取者权限隐藏另一侧私有信息；已删除账本的审计仍留存数据库，但不提供公共读取接口。
+
+## 个人设置与反馈
+
+`GET /profile/settings` 返回 `{defaultBookId:null,theme:"LIGHT"}` 或用户保存的设置。
+
+`PUT /profile/settings`：`{"defaultBookId":"账本ID或null","theme":"DARK"}`。defaultBookId 要求本人可访问且未归档。设为默认不会自动覆盖 API 新建流水的 bookId，前端应读取设置并预选；用户仍可手动改选。
+
+`POST /feedback`：`{"content":"希望增加更详细的统计"}`，5—500 字，返回 `{id,content,status:"SUBMITTED",createdAt}`。反馈保存到数据库，不自动发送给任何第三方。
+
+`GET /feedback?page=1&size=20`：仅查询本人反馈。
+
+## 错误
+
+| HTTP | code | 含义 |
+| --- | --- | --- |
+| 400 | INVALID_REQUEST / HTTP_400 | 字段、枚举、日期、分类、分页或业务组合不合法 |
+| 401 | UNAUTHORIZED | Token 缺失、过期或已退出 |
+| 403 | FORBIDDEN | 当前成员不是创建者或无修改权限 |
+| 404 | NOT_FOUND | 不存在或没有该资源访问权限 |
+| 409 | CONFLICT | 余额不足、账本已归档、流水版本冲突、邀请失效、有历史不可删、重复请求键冲突等 |
+| 500 | INTERNAL_ERROR | 未预期内部错误 |
+
+微信登录另有 `WECHAT_CODE_INVALID/WECHAT_RATE_LIMITED/WECHAT_UNAVAILABLE/WECHAT_NOT_CONFIGURED`，详见 README。
+
+## 实现边界
+
+当前默认使用 MySQL 数据库（测试使用 H2）和 JDBC 事务，全体业务写入先锁同一数据库行，保障小规模单服务场景的权限与记账原子性。账户重算按历史流水顺序执行，适合当前基础项目；数据量或并发增长后需在迁移到共享数据库时升级为账本/账户级锁、版本化迁移和增量记账。未接支付扣款、银行同步、实时证券行情、微信好友通讯录。
+
+## 数据库存储
+
+默认连接 MySQL `124.222.78.245:3306/financial`，用户 `financial`；密码从本地 `.env` 或环境变量 `DB_PASSWORD` 读取。启动时执行 `schema-mysql.sql`，只创建缺失表，不删除数据；既有表结构变更需单独迁移。连接可通过 `DB_URL`、`DB_USERNAME` 覆盖。
+
+| 表 | 对应功能 |
+| --- | --- |
+| app_user / auth_session | 微信身份、登录会话（仅存令牌哈希） |
+| ledger_book / book_member | 账本、共享成员与权限 |
+| ledger_account | 账户、期初余额、当前资产负债 |
+| ledger_entry / entry_submission | 收支转账、软删除、版本与幂等键 |
+| book_invitation | 邀请、有效期、接受状态 |
+| user_preference | 默认账本与主题 |
+| user_feedback | 意见反馈 |
+| finance_audit | 操作前后快照审计 |
+| finance_lock | 事务内业务写入锁 |
+
+字段、外键、唯一约束和索引见 [MySQL 建表脚本](../src/main/resources/schema-mysql.sql)。金额以 BIGINT 整数分保存，时间戳按 UTC 保存；统计由流水计算，不另存汇总表。字典由 metadata 接口提供。测试使用独立 H2 脚本，不连接远程库。
+
+远程初始化已完成：MySQL 5.7.44，12 张 InnoDB 表、72 个字段、17 个外键，finance_lock 初始记录为 1。注意 MySQL 5.7 不执行 CHECK 约束，金额及枚举等校验由应用层承担；外键和唯一约束正常生效。
+
+
+### 自定义收支分类
+需要 Bearer 登录凭证。预设支出分类为上述 12 项，收入仍为工资、奖金、收益、其他。
+GET /api/metadata 的 expenseCategories 和 incomeCategories 返回预设名称与当前用户自定义名称的合并列表。
+
+POST /api/categories
+请求示例：{"type":"EXPENSE","name":"宠物"}
+type 必填，只允许 INCOME / EXPENSE；name 必填，去除首尾空格，最多 24 字。
+成功示例：{"code":"OK","message":"成功","data":{"id":"分类UUID","type":"EXPENSE","name":"宠物"}}
+同一用户同一类型下重名返回 409 CONFLICT，非法参数返回 400。
+分类保存在数据库，仅当前用户可选；创建流水时 category 传名称，必须匹配收支类型。
+兼容历史支出分类“日用品”和“其他”，仍可保存，但不列入新版预设列表。
+部署已有数据库时需执行 schema-mysql.sql 中新增的 user_category 建表语句。
+
+
+### 账户编辑扩展
+PUT /api/accounts/{id} 支持 name、openingBalance、openingDebt、openingDate、billDay、repaymentDay。
+示例：{"name":"日常银行卡","openingBalance":2000,"openingDebt":0,"openingDate":"2026-01-01","billDay":null,"repaymentDay":null}
+name 必填；期初金额和日期未传或 null 时保留原值。billDay、repaymentDay 未传或 null 时清空，仅信用卡可设置。
+type 可省略，传入时必须与原类型相同，否则返回 400。
+期初日期不得晚于今天或任何未删除的关联流水（含转入流水）。
+修改后按历史流水重新计算当前余额和负债；若造成历史余额不足则返回 409，整个编辑回滚。
+当前余额、当前负债和净资产为计算字段，不直接写入。仅账户所有者可编辑，账户不受账本归档影响。
+
+共享不受账本 kind 限制：PERSONAL 和 SHARED 均支持生成邀请，包括新用户默认账本。共享后 kind 保持不变，访问权限由 book_member 决定。仅创建者可生成邀请，已归档账本需先恢复。
+
+
+
+
+### 独立账户接口
+GET /api/accounts 返回当前用户账户数组，包含 ownerId，不再包含 bookId。
+POST /api/accounts 使用原 AccountRequest 字段，禁止传 bookId，所有者由登录身份确定。
+GET /api/accounts/summary 返回 {totalAssets,totalDebt,netAssets}，仅汇总本人账户。
+原 /api/books/{id}/accounts 路由已移除，账本详情不再包含 accounts、assets。
+GET、PUT、DELETE /api/accounts/{id} 仅本人可操作。
+共享账本的成员只能选择自己的账户记账；账本共享与账户权限无关。
+账本归档/删除不会影响独立账户；存在历史流水的账本仍只能归档。
+
+数据库重建：先停止旧服务，对当前测试库依次执行 docs/database/reset-test-data.sql 和 src/main/resources/schema-mysql.sql，再启动新版服务。此操作清空用户、登录会话和业务数据，用户需重新登录。正常启动不会执行清库脚本。
