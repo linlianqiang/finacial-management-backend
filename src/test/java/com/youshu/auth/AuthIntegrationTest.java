@@ -36,6 +36,13 @@ class AuthIntegrationTest {
         when(wechat.exchange(anyString())).thenReturn("server-verified-openid");
     }
 
+    @Test
+    void deploymentHealthIsAvailableWithoutAuthentication() throws Exception {
+        mvc.perform(get("/actuator/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"));
+    }
+
     private JsonNode login() throws Exception {
         String body = mvc.perform(post("/api/auth/wechat/login").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"code\":\"fresh-code\"}"))

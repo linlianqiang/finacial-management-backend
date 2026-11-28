@@ -14,9 +14,10 @@ id "$DEPLOY_USER" >/dev/null
 version=$("$JAVA_BIN" -version 2>&1)
 [[ $version == *"version \"$JAVA_MAJOR."* ]] || { echo "Java 版本不匹配：$version"; exit 1; }
 id "$APP_NAME" >/dev/null 2>&1 || useradd --system --no-create-home --shell /sbin/nologin "$APP_NAME"
-BASE=/opt/java-apps/$APP_NAME
+BASE=/www/wwwroot/finacial-management
 install -d -o root -g root -m 755 "$BASE" "$BASE/releases"
 install -d -o "$DEPLOY_USER" -g root -m 700 "$BASE/incoming"
+install -d -o "$APP_NAME" -g root -m 750 "$BASE/logs"
 install -d -o root -g root -m 755 /etc/java-apps
 if [[ ! -e /etc/java-apps/$APP_NAME.env ]]; then
   install -o root -g root -m 600 application.env.example "/etc/java-apps/$APP_NAME.env"
@@ -32,6 +33,7 @@ After=network.target
 User=$APP_NAME
 WorkingDirectory=$BASE/releases
 EnvironmentFile=/etc/java-apps/$APP_NAME.env
+Environment=LOG_FILE=$BASE/logs/backend.log
 ExecStart=$JAVA_BIN -jar $BASE/releases/app.jar --server.port=$PORT
 Restart=on-failure
 RestartSec=5

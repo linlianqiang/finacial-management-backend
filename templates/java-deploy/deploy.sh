@@ -4,7 +4,7 @@ set -euo pipefail
 app=${0##*/deploy-}
 [[ $app =~ ^[a-z][a-z0-9-]{0,30}$ ]]
 source "/etc/java-apps/$app.conf"
-BASE=/opt/java-apps/$APP_NAME
+BASE=/www/wwwroot/finacial-management
 exec 9>"/run/lock/java-$APP_NAME.lock"
 flock -n 9 || { echo '已有发布正在进行'; exit 1; }
 [[ -s /etc/java-apps/$APP_NAME.env ]]

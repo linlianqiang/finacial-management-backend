@@ -50,5 +50,5 @@ jobs:
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/*
           trap 'rm -f ~/.ssh/id_ed25519' EXIT
-          scp -P "$PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes app.jar "$USER@$HOST:/opt/java-apps/order-api/incoming/incoming.jar"
-          ssh -p "$PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes "$USER@$HOST" 'sudo -n /usr/local/sbin/deploy-order-api'
+          scp -P "$PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes app.jar "$USER@$HOST:/www/wwwroot/finacial-management/incoming/incoming.jar"
+          ssh -p "$PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes "$USER@$HOST" 'sudo -n /usr/local/sbin/deploy-finacial-management'
