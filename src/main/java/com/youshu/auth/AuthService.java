@@ -52,6 +52,7 @@ public class AuthService {
             users = findUser(openId);
         }
         UserView user = users.get(0);
+        finance.ensureDefaultAccounts(user.id());
         byte[] bytes = new byte[32];
         random.nextBytes(bytes);
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);

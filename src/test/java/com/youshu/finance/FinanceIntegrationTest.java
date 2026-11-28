@@ -50,6 +50,24 @@ class FinanceIntegrationTest {
         assertThatThrownBy(() -> service.createCategory("owner", new CategoryRequest(EntryType.TRANSFER,"转账"))).isInstanceOf(ApiException.class);
     }
 
+    @Test
+    void defaultAccountsAreIdempotentPrivateAndCannotBeDeletedAfterRename() {
+        var accounts = service.allAccounts("owner");
+        assertThat(accounts).hasSize(2);
+        assertThat(accounts).extracting(a -> a.get("name")).containsExactlyInAnyOrder("微信", "支付宝");
+        service.ensureDefaultAccounts("owner");
+        assertThat(service.allAccounts("owner")).hasSize(2);
+        var other = service.allAccounts("member");
+        assertThat(other).extracting(a -> a.get("id")).doesNotContain(accounts.get(0).get("id"), accounts.get(1).get("id"));
+        for (var account : accounts) {
+            assertThat(account.get("isDefault")).isEqualTo(true);
+            assertThat(account.get("deletable")).isEqualTo(false);
+            db.update("UPDATE ledger_account SET name='改名' WHERE id=?", id(account));
+            assertThatThrownBy(() -> service.deleteAccount("owner", id(account), true))
+                    .isInstanceOf(ApiException.class).hasMessage("默认账户不可删除");
+        }
+    }
+
     private String token(String user) { return switch(user) { case "owner" -> "a".repeat(43); case "member" -> "b".repeat(43); default -> "c".repeat(43); }; }
     private String id(Map<String,Object> map) { return (String)map.get("id"); }
     private String book(BookKind kind) { return id(service.createBook("owner",new BookRequest("日常生活",kind))); }
@@ -93,11 +111,11 @@ class FinanceIntegrationTest {
         String book=book(BookKind.PERSONAL);
         String own=account(book,AccountType.CASH,"100","0");
         join(book);
-        assertThat(http("owner","GET","/api/accounts",null,200).size()).isEqualTo(1);
-        assertThat(http("member","GET","/api/accounts",null,200).size()).isZero();
+        assertThat(http("owner","GET","/api/accounts",null,200).size()).isEqualTo(3);
+        assertThat(http("member","GET","/api/accounts",null,200).size()).isEqualTo(2);
         http("member","GET","/api/accounts/"+own,null,404);
         service.archiveBook("owner",book,true);
-        assertThat(http("owner","GET","/api/accounts",null,200).size()).isEqualTo(1);
+        assertThat(http("owner","GET","/api/accounts",null,200).size()).isEqualTo(3);
         service.deleteBook("owner",book,true);
         money(service.accountDetail("owner",own),"balance","100");
         assertThat(service.accountDetail("owner",own)).containsKey("ownerId").doesNotContainKey("bookId");
@@ -105,8 +123,31 @@ class FinanceIntegrationTest {
     }
 
     @Test
+    void assetsOnlyIncludeSelectedAccountsAndUnlinkPersists() throws Exception {
+        var defaults = service.allAccounts("owner");
+        assertThat((List<?>)service.assets("owner").get("accounts")).hasSize(2);
+        String custom = account(null, AccountType.CASH, "100", "0");
+        money(service.assets("owner"), "totalAssets", "0");
+        http("owner", "PUT", "/api/accounts/summary/accounts/" + custom, null, 200);
+        http("owner", "PUT", "/api/accounts/summary/accounts/" + custom, null, 200);
+        money(service.assets("owner"), "totalAssets", "100");
+        http("member", "PUT", "/api/accounts/summary/accounts/" + custom, null, 404);
+        http("member", "DELETE", "/api/accounts/summary/accounts/" + custom, null, 404);
+        http("owner", "DELETE", "/api/accounts/summary/accounts/" + custom, null, 200);
+        for (var a : defaults) service.setAssetAccountLinked("owner", id(a), false);
+        service.ensureDefaultAccounts("owner");
+        assertThat((List<?>)service.assets("owner").get("accounts")).isEmpty();
+        assertThat(service.allAccounts("owner")).hasSize(3);
+        money(service.assets("owner"), "netAssets", "0");
+        service.setAssetAccountLinked("owner", custom, true);
+        service.deleteAccount("owner", custom, true);
+        assertThat((List<?>)service.assets("owner").get("accounts")).isEmpty();
+    }
+
+    @Test
     void openingBalancesAreNotIncomeAndNetAssetsAreCorrect() {
         String book=book(BookKind.PERSONAL); account(book,AccountType.DEBIT_CARD,"30000","0"); account(book,AccountType.CREDIT_CARD,"0","4000");
+        service.allAccounts("owner").forEach(a -> service.setAssetAccountLinked("owner", id(a), true));
         var detail=service.bookDetail("owner",book);
         @SuppressWarnings("unchecked") var assets=service.assets("owner");
         assertThat(detail).doesNotContainKeys("accounts","assets");

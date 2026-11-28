@@ -132,10 +132,28 @@ public class FinanceService {
         return result;
     }
 
+    @Transactional
     public Map<String,Object> assets(String user) {
-        var row = one("SELECT COALESCE(SUM(balance),0) AS balance, COALESCE(SUM(debt),0) AS debt FROM ledger_account WHERE owner_id=?", user);
-        return Map.of("totalAssets", money(number(row,"balance")), "totalDebt", money(number(row,"debt")),
-                "netAssets", money(number(row,"balance")-number(row,"debt")));
+        var accounts = allAccounts(user).stream().filter(a -> Boolean.TRUE.equals(a.get("assetLinked"))).toList();
+        BigDecimal balance = accounts.stream().map(a -> (BigDecimal)a.get("balance")).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal debt = accounts.stream().map(a -> (BigDecimal)a.get("debt")).reduce(BigDecimal.ZERO, BigDecimal::add);
+        return Map.of("totalAssets", balance, "totalDebt", debt, "netAssets", balance.subtract(debt), "accounts", accounts);
+    }
+
+    @Transactional
+    public void setAssetAccountLinked(String user, String accountId, boolean linked) {
+        lock();
+        var before = account(user, accountId, true);
+        boolean wasLinked = assetLinked(before);
+        if (db.update("UPDATE asset_account_selection SET linked=? WHERE account_id=?", linked, accountId) == 0) {
+            db.update("INSERT INTO asset_account_selection(account_id,linked) VALUES (?,?)", accountId, linked);
+        }
+        audit(user, null, accountId, "ASSET_ACCOUNT_LINK", wasLinked, linked);
+    }
+
+    private boolean assetLinked(Map<String,Object> account) {
+        var selection = db.queryForList("SELECT linked FROM asset_account_selection WHERE account_id=?", Boolean.class, account.get("id"));
+        return selection.isEmpty() ? isDefaultAccount(account) : selection.get(0);
     }
 
     @Transactional
@@ -184,13 +202,40 @@ public class FinanceService {
         audit(user,bookId,bookId,"BOOK_DELETE",before,null);
     }
 
+    private String defaultAccountId(String user, String name) {
+        return UUID.nameUUIDFromBytes(("default-account:" + user + ":" + name).getBytes(StandardCharsets.UTF_8)).toString();
+    }
+
+    private boolean isDefaultAccount(Map<String,Object> row) {
+        String user = string(row, "ownerId");
+        return List.of("微信", "支付宝").stream()
+                .anyMatch(name -> defaultAccountId(user, name).equals(row.get("id")));
+    }
+
+    @Transactional
+    public void ensureDefaultAccounts(String user) {
+        lock();
+        for (String name : List.of("微信", "支付宝")) {
+            String accountId = defaultAccountId(user, name);
+            if (count("SELECT COUNT(*) FROM ledger_account WHERE id=?", accountId) == 0) {
+                db.update("INSERT INTO ledger_account(id,owner_id,name,type,opening_balance,opening_debt,balance,debt,opening_date,created_at) VALUES (?,?,?,'DIGITAL',0,0,0,0,?,?)",
+                        accountId, user, name, today(), now());
+            }
+        }
+    }
+
+    @Transactional
     public List<Map<String,Object>> allAccounts(String user) {
+        ensureDefaultAccounts(user);
         return rows("SELECT * FROM ledger_account WHERE owner_id=? ORDER BY created_at,id",user)
                 .stream().map(this::accountView).toList();
     }
     private Map<String,Object> accountView(Map<String,Object> row) {
         var result=moneyFields(row,"openingBalance","openingDebt","balance","debt");
         result.put("netAssets",money(number(row,"balance")-number(row,"debt")));
+        result.put("assetLinked", assetLinked(row));
+        result.put("isDefault", isDefaultAccount(row));
+        result.put("deletable", !isDefaultAccount(row));
         return result;
     }
     private Map<String,Object> account(String user,String accountId, boolean write) {
@@ -234,6 +279,7 @@ public class FinanceService {
     public void deleteAccount(String user,String accountId,boolean confirm) {
         lock(); require(confirm,"请确认删除账户");
         var before=account(user,accountId,true);
+        if (isDefaultAccount(before)) throw conflict("默认账户不可删除");
         if(count("SELECT COUNT(*) FROM ledger_entry WHERE account_id=? OR target_account_id=?",accountId,accountId)>0) throw conflict("账户存在历史流水，不可删除");
         db.update("DELETE FROM ledger_account WHERE id=?",accountId);
         audit(user,null,accountId,"ACCOUNT_DELETE",accountView(before),null);

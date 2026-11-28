@@ -32,6 +32,7 @@ class AuthIntegrationTest {
         jdbc.update("DELETE FROM book_member");
         jdbc.update("DELETE FROM ledger_book");
         jdbc.update("DELETE FROM user_category");
+        jdbc.update("DELETE FROM ledger_account");
         jdbc.update("DELETE FROM app_user");
         when(wechat.exchange(anyString())).thenReturn("server-verified-openid");
     }

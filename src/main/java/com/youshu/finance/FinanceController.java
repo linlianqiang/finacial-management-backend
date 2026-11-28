@@ -61,6 +61,14 @@ public class FinanceController {
     public ApiResponse<Map<String,Object>> accountSummary(@RequestAttribute(SESSION) Session s) {
         return ApiResponse.ok(service.assets(s.user().id()));
     }
+    @PutMapping("/accounts/summary/accounts/{id}")
+    public ApiResponse<Void> linkAssetAccount(@RequestAttribute(SESSION) Session s, @PathVariable String id) {
+        service.setAssetAccountLinked(s.user().id(), id, true); return ApiResponse.ok(null);
+    }
+    @DeleteMapping("/accounts/summary/accounts/{id}")
+    public ApiResponse<Void> unlinkAssetAccount(@RequestAttribute(SESSION) Session s, @PathVariable String id) {
+        service.setAssetAccountLinked(s.user().id(), id, false); return ApiResponse.ok(null);
+    }
     @GetMapping("/accounts")
     public ApiResponse<List<Map<String,Object>>> allAccounts(@RequestAttribute(SESSION) Session s) {
         return ApiResponse.ok(service.allAccounts(s.user().id()));

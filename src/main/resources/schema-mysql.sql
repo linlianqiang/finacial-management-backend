@@ -137,3 +137,10 @@ CREATE TABLE IF NOT EXISTS user_category (
     CONSTRAINT uk_user_category UNIQUE (user_id, type, name),
     FOREIGN KEY (user_id) REFERENCES app_user(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- Explicit selection overrides; absent rows use the system-account default.
+CREATE TABLE IF NOT EXISTS asset_account_selection (
+    account_id VARCHAR(36) PRIMARY KEY,
+    linked BOOLEAN NOT NULL,
+    FOREIGN KEY (account_id) REFERENCES ledger_account(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

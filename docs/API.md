@@ -67,6 +67,16 @@
 
 ## 账户
 
+“我的资产”仅汇总关联账户，默认关联系统微信、支付宝账户；新建账户不自动关联。
+- `GET /accounts/summary`：返回 `totalAssets`、`totalDebt`、`netAssets` 和关联账户明细数组 `accounts`。
+- `GET /accounts`：所有账户包含 `assetLinked`，可用于选择待关联账户。
+- `PUT /accounts/summary/accounts/{id}`：关联本人账户，无请求体，可重复调用。
+- `DELETE /accounts/summary/accounts/{id}`：移除关联，无请求体，不删除账户或流水，可重复调用。
+
+默认账户也可移除关联，后续登录不会重新关联；全部移除后明细为空、汇总为零。账户删除接口与移除关联接口相互独立。首次上线旧用户同样仅默认关联系统账户，自建账户需手动关联。
+
+每个用户默认拥有“微信”和“支付宝”两个 DIGITAL 账户，初始余额及负债为 0，期初日期为创建当天。登录时初始化；已有用户读取账户列表时自动补齐，重复操作不会重复创建。已有自建账户保留不变。默认账户返回 `isDefault: true`、`deletable: false`，禁止删除（409），改名后仍受保护；普通账户返回 `isDefault: false`、`deletable: true`，但存在历史流水时仍不可删除。
+
 | 方法 | 路径 | 参数与权限 |
 | --- | --- | --- |
 | GET | `/accounts` | 读取本人所有独立账户 |
