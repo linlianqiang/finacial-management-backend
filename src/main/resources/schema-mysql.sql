@@ -48,6 +48,10 @@ CREATE TABLE IF NOT EXISTS ledger_account (
     balance BIGINT NOT NULL CHECK (balance >= 0),
     debt BIGINT NOT NULL CHECK (debt >= 0),
     opening_date DATE NOT NULL,
+    loan_periods INTEGER,
+    remaining_periods INTEGER,
+    installment_amount DECIMAL(11,2),
+    remaining_loan DECIMAL(11,2),
     bill_day INTEGER,
     repayment_day INTEGER,
     created_at TIMESTAMP(6) NOT NULL

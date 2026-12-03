@@ -68,6 +68,9 @@
 ## 账户
 
 “我的资产”仅汇总关联账户，默认关联系统微信、支付宝账户；新建账户不自动关联。
+
+前端接入：我的资产列表和汇总统一读取 `GET /api/accounts/summary`，不要直接展示全部账户或自行对全部账户求和。新增账户成功后不调用关联接口；用户在“关联账户”中从 `GET /api/accounts` 返回的 `assetLinked=false` 账户里手动选择，确认后逐个调用 `PUT /api/accounts/summary/accounts/{id}`，成功后刷新资产汇总与账户列表。关联状态以 `assetLinked` 为准，不按账户名称判断系统默认账户。
+
 - `GET /accounts/summary`：返回 `totalAssets`、`totalDebt`、`netAssets` 和关联账户明细数组 `accounts`。
 - `GET /accounts`：所有账户包含 `assetLinked`，可用于选择待关联账户。
 - `PUT /accounts/summary/accounts/{id}`：关联本人账户，无请求体，可重复调用。
@@ -280,3 +283,63 @@ GET、PUT、DELETE /api/accounts/{id} 仅本人可操作。
 账本归档/删除不会影响独立账户；存在历史流水的账本仍只能归档。
 
 数据库重建：先停止旧服务，对当前测试库依次执行 docs/database/reset-test-data.sql 和 src/main/resources/schema-mysql.sql，再启动新版服务。此操作清空用户、登录会话和业务数据，用户需重新登录。正常启动不会执行清库脚本。
+
+### 房贷账户
+账户类型 `MORTGAGE`。创建时须提供 `loanPeriods`（贷款期数，正整数）、`remainingPeriods`（剩余期数，0 至贷款期数）、`installmentAmount`（每期还款额，元）、`remainingLoan`（剩余总贷款，元）。金额非负，最多两位小数。更新时省略上述字段保留原值，账户列表和详情返回这些字段。其他账户类型不能填写贷款信息。
+
+贷款信息为手动维护的数据，不随流水自动扣减；资产统计仍使用账户的 `debt`，创建时需按实际负债填写 `openingDebt`。
+
+已有数据库上线前执行 `docs/database/add-mortgage.sql` 一次。
+
+### 点击账户：期初余额与收支明细接入规则
+
+1. 从账户列表获取账户的 `id`，进入详情页时请求 `GET /api/accounts/{id}`。
+   展示 `openingBalance`（建账期初余额）、`openingDebt`（期初负债）、
+   `openingDate`（期初日期）、`balance`（当前余额）、`debt`（当前负债）。
+   期初金额不是所选月份的月初金额，也不作为一条收入流水。
+2. 请求 `GET /api/accounts/{id}/entries?month=2026-01&page=1&size=20`。
+   `month` 可省略表示全部月份；格式为 yyyy-MM。page 默认 1，范围 1—1000000；
+   size 默认 20，范围 1—100。切换账户或月份时重置 page=1。
+3. 两个接口均携带 `Authorization: Bearer <token>`，使用现有 API 响应包装。
+   流水响应 data 为 `{items,total,page,size}`；无流水时 items=[]、total=0。
+   按流水日期、创建时间、ID 倒序排列，已删除流水不返回。
+4. items 沿用流水字段：id、type、amount、date 对应数据库映射字段 entryDate、
+   category、note、accountId、targetAccountId 等；前端日期使用 `entryDate`。
+   金额单位为元，amount 为正数：INCOME 展示收入，EXPENSE 展示支出；
+   TRANSFER 且 targetAccountId 等于当前账户 ID 时展示转入，否则展示转出。
+   转账不要计入收入/支出统计。负债账户的余额及负债展示以详情接口为准。
+5. 仅账户所有者可查询，账户不存在或不属于当前用户返回 404。
+   流水沿用现有可见性：本人记录，且无账本或仍拥有对应账本访问权限。
+   因此失去账本权限后的可见流水可能无法与账户当前余额直接核对。
+6. 新增、修改、删除流水后同时刷新详情和流水列表；编辑期初信息后刷新详情。
+   分页加载到累计条数达到 total 时停止；参数错误按现有 400 错误处理。
+
+
+### 首页账单简化接入规则
+
+首页账单及其“记一笔”入口不展示账户名称、账户筛选、余额、付款/收款账户、转账或还款入口。账单仅展示收支类型、金额、分类、日期、备注及可选账本。
+
+- 新增首页账单调用 `POST /api/entries`，仅传 bookId（可选）、type（INCOME/EXPENSE）、amount、category、date、note；不传 accountId、targetAccountId。这样的记录不会改变账户余额。
+- 列表和详情不渲染 accountId、targetAccountId、accountName；账户相关接口无需在首页加载。
+- 历史转账不作为收支展示；当前通用流水接口仍可能返回 TRANSFER，前端过滤展示时须继续按接口分页，不能以过滤后的条数判断是否加载完毕。
+- 历史有关联账户的记录不会自动解除关联；此次调整不迁移历史数据。现有账户流水接口继续供独立资产模块使用。
+- 本仓库的 assets/preview.html 为静态设计稿；实际小程序需按本规则同步调整。
+
+### 账户列表：记一笔
+
+每个账户提供“记一笔”按钮，弹窗只有收入/支出、金额、备注。无需选择账本、分类或日期。
+
+`POST /api/accounts/{id}/entries`，携带 Bearer Token：
+```json
+{"type":"EXPENSE","amount":25.50,"note":"午餐"}
+```
+- type 必填，仅 INCOME / EXPENSE；不支持 TRANSFER。
+- amount 必填，单位元，0.01—99999999，最多两位小数；收入和支出均传正数。
+- note 可省略，最多 100 字。
+- 服务端使用上海时区当天日期、内部分类“其他”，不关联账本；仅允许操作本人账户。
+- 返回统一包装下的流水对象（含 id、accountId、type、amount、entryDate、note、version）。
+- 可传 Idempotency-Key（8—128 位字母、数字、下划线、短横线）防重复提交；同一次提交重试复用原 key，不同记账使用新 key。
+- 成功后关闭弹窗，刷新账户列表、当前账户明细及我的资产汇总。记账不会自动将账户关联到我的资产。
+- 参数错误返回 400；非本人或不存在的账户返回 404；余额不足等业务冲突返回 409。
+- 收入/支出按既有账户规则更新余额或负债；失败不保存记录、不改变余额。
+- 首页无账本筛选的流水列表及月/年统计排除账户关联流水；账户明细仍使用 GET /api/accounts/{id}/entries。此前“首页通用流水可能返回转账”的说明对该无账本筛选场景不再适用。

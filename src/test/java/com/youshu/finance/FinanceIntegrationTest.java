@@ -41,6 +41,33 @@ class FinanceIntegrationTest {
         }
     }
     @Test
+    void accountQuickEntryIsIndependentOfHomeBills() throws Exception {
+        String a=account(null,AccountType.CASH,"100","0");
+        http("owner","POST","/api/accounts/"+a+"/entries",
+                Map.of("type","INCOME","amount",20,"note","补充"),200);
+        http("owner","POST","/api/accounts/"+a+"/entries",
+                Map.of("type","EXPENSE","amount",5),200);
+        money(service.accountDetail("owner",a),"balance","115");
+        assertThat(service.accountEntries("owner",a,null,1,20).get("total")).isEqualTo(2L);
+        assertThat(service.entries("owner",null,null,false,1,20).get("total")).isEqualTo(0L);
+        http("member","POST","/api/accounts/"+a+"/entries",Map.of("type","INCOME","amount",1),404);
+        http("owner","POST","/api/accounts/"+a+"/entries",Map.of("type","TRANSFER","amount",1),400);
+        http("owner","POST","/api/accounts/"+a+"/entries",Map.of("type","EXPENSE","amount",0),400);
+    }
+
+    @Test
+    void mortgageFieldsAreStoredAndValidated() {
+        var mortgage=service.createAccount("owner",new AccountRequest("房贷",AccountType.MORTGAGE,
+                BigDecimal.ZERO,new BigDecimal("100000"),DATE,null,null,
+                240,120,new BigDecimal("1500"),new BigDecimal("100000")));
+        assertThat(mortgage.get("loanPeriods")).isEqualTo(240);
+        assertThat(mortgage.get("remainingPeriods")).isEqualTo(120);
+        status(()->service.createAccount("owner",new AccountRequest("房贷",AccountType.MORTGAGE,
+                BigDecimal.ZERO,BigDecimal.ZERO,DATE,null,null,
+                120,121,BigDecimal.ONE,BigDecimal.TEN)),400);
+    }
+
+    @Test
     void customCategoriesAreScopedByUserAndType() {
         service.createCategory("owner", new CategoryRequest(EntryType.EXPENSE, "宠物"));
         assertThat((List<String>) service.metadata("owner").get("expenseCategories")).contains("宠物","日用","礼金");
@@ -205,7 +232,8 @@ class FinanceIntegrationTest {
         money(service.monthlySummary("owner",null,"2026-01"),"expense","12.34");
         String book=book(BookKind.PERSONAL), account=account(book,AccountType.CASH,"100","0");
         service.updateEntry("owner",id(unassigned),request(book,account,null,EntryType.EXPENSE,"12.34",1));
-        money(service.accountDetail("owner",account),"balance","87.66"); money(service.monthlySummary("owner",null,"2026-01"),"expense","12.34");
+        money(service.accountDetail("owner",account),"balance","87.66"); money(service.monthlySummary("owner",null,"2026-01"),"expense","0");
+        money(service.monthlySummary("owner",book,"2026-01"),"expense","12.34");
         assertThat(service.entries("owner",null,null,true,1,20).get("total")).isEqualTo(0L);
     }
 
@@ -222,7 +250,7 @@ class FinanceIntegrationTest {
         var memberEntry=entry("member",book,null,null,EntryType.EXPENSE,"20");
         service.updateEntry("owner",id(memberEntry),request(book,null,null,EntryType.EXPENSE,"15",1));
         money(service.monthlySummary("member",null,"2026-01"),"expense","15");
-        money(service.monthlySummary("owner",null,"2026-01"),"expense","10");
+        money(service.monthlySummary("owner",null,"2026-01"),"expense","0");
         money(service.monthlySummary("member",book,"2026-01"),"expense","25");
         status(()->service.invite("member",book),403); status(()->service.deleteAccount("member",account,true),404);
         assertThat(service.audits("owner",book,1,100).get("total")).isNotNull();

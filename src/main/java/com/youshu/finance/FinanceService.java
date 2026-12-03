@@ -253,6 +253,7 @@ public class FinanceService {
         db.update("INSERT INTO ledger_account(id,owner_id,name,type,opening_balance,opening_debt,balance,debt,opening_date,bill_day,repayment_day,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 accountId,user,request.name().trim(),request.type().name(),cents(request.openingBalance()),cents(request.openingDebt()),
                 cents(request.openingBalance()),cents(request.openingDebt()),request.openingDate(),request.billDay(),request.repaymentDay(),now());
+        saveMortgage(accountId,request.type().name(),request.loanPeriods(),request.remainingPeriods(),request.installmentAmount(),request.remainingLoan());
         audit(user,null,accountId,"ACCOUNT_CREATE",null,request);
         return accountDetail(user,accountId);
     }
@@ -270,9 +271,28 @@ public class FinanceService {
         long debt=request.openingDebt()==null ? number(before,"openingDebt") : cents(request.openingDebt());
         db.update("UPDATE ledger_account SET name=?,opening_balance=?,opening_debt=?,opening_date=?,bill_day=?,repayment_day=? WHERE id=?",
                 request.name().trim(),balance,debt,openingDate,request.billDay(),request.repaymentDay(),accountId);
+        saveMortgage(accountId,string(before,"type"),request.loanPeriods(),request.remainingPeriods(),request.installmentAmount(),request.remainingLoan());
         recalculate(Set.of(accountId));
         audit(user,null,accountId,"ACCOUNT_UPDATE",accountView(before),request);
         return accountDetail(user,accountId);
+    }
+
+    private void saveMortgage(String accountId, String type, Integer periods, Integer remaining,
+                              BigDecimal installment, BigDecimal loan) {
+        if (!"MORTGAGE".equals(type)) {
+            require(periods==null && remaining==null && installment==null && loan==null,"贷款信息仅适用于房贷账户");
+            return;
+        }
+        var current=one("SELECT * FROM ledger_account WHERE id=?",accountId);
+        if(periods==null) periods=(Integer)current.get("loanPeriods");
+        if(remaining==null) remaining=(Integer)current.get("remainingPeriods");
+        if(installment==null) installment=(BigDecimal)current.get("installmentAmount");
+        if(loan==null) loan=(BigDecimal)current.get("remainingLoan");
+        require(periods!=null && remaining!=null && installment!=null && loan!=null,"房贷账户必须填写贷款期数、剩余期数、每期还款额和剩余总贷款");
+        require(periods>0 && remaining>=0 && remaining<=periods,"剩余期数须在零和贷款期数之间");
+        require(installment.signum()>=0 && loan.signum()>=0,"贷款金额不能为负数");
+        db.update("UPDATE ledger_account SET loan_periods=?,remaining_periods=?,installment_amount=?,remaining_loan=? WHERE id=?",
+                periods,remaining,installment,loan,accountId);
     }
 
     @Transactional
@@ -337,7 +357,7 @@ public class FinanceService {
         for(String accountId: new TreeSet<>(accountIds)) {
             var a=one("SELECT * FROM ledger_account WHERE id=?",accountId);
             long balance=number(a,"openingBalance"), debt=number(a,"openingDebt");
-            boolean debtType=Set.of("CREDIT_CARD","LIABILITY").contains(a.get("type"));
+            boolean debtType=Set.of("CREDIT_CARD","LIABILITY","MORTGAGE").contains(a.get("type"));
             var entries=rows("SELECT * FROM ledger_entry WHERE deleted=FALSE AND (account_id=? OR target_account_id=?) ORDER BY entry_date,created_at,id",accountId,accountId);
             for(var e:entries) {
                 long amount=number(e,"amount");
@@ -368,6 +388,13 @@ public class FinanceService {
         }
         if(books.isEmpty()) books.add(null);
         for(String bookId:books) audit(user,bookId,entryId,action,before==null?null:entryView(before),after==null?null:entryView(after));
+    }
+
+    @Transactional
+    public Map<String,Object> createAccountEntry(String user,String accountId,AccountEntryRequest r,String requestKey) {
+        account(user,accountId,true);
+        require(r.type()==EntryType.INCOME || r.type()==EntryType.EXPENSE,"账户记一笔仅支持收入或支出");
+        return createEntry(user,new EntryRequest(null,accountId,null,r.type(),r.amount(),"其他",today(),r.note(),null),requestKey);
     }
 
     @Transactional
@@ -432,13 +459,23 @@ public class FinanceService {
             // Accounts are independent; only explicit book attribution determines this scope.
             return new Scope("e.deleted=FALSE AND e.book_id=?",List.of(bookId));
         }
-        return new Scope("e.deleted=FALSE AND e.recorder_id=? AND " + (unassigned?"e.book_id IS NULL":"(e.book_id IS NULL OR EXISTS (SELECT 1 FROM book_member m WHERE m.book_id=e.book_id AND m.user_id=?))"),
+        return new Scope("e.deleted=FALSE AND e.account_id IS NULL AND e.target_account_id IS NULL AND e.recorder_id=? AND " + (unassigned?"e.book_id IS NULL":"(e.book_id IS NULL OR EXISTS (SELECT 1 FROM book_member m WHERE m.book_id=e.book_id AND m.user_id=?))"),
                 unassigned?List.of(user):List.of(user,user));
     }
 
     public Map<String,Object> entries(String user,String bookId,String month,boolean unassigned,int page,int size) {
+        return entriesForAccount(user,bookId,month,unassigned,page,size,null);
+    }
+
+    public Map<String,Object> accountEntries(String user,String accountId,String month,int page,int size) {
+        account(user,accountId,false);
+        return entriesForAccount(user,null,month,false,page,size,accountId);
+    }
+
+    private Map<String,Object> entriesForAccount(String user,String bookId,String month,boolean unassigned,int page,int size,String accountId) {
         require(page>=1 && page<=1000000 && size>=1 && size<=100,"page 从 1 开始，size 为 1—100");
-        var scope=scope(user,bookId,unassigned); String where=scope.sql(); var args=new ArrayList<>(scope.args());
+        var scope=accountId==null ? scope(user,bookId,unassigned) : new Scope("e.deleted=FALSE AND e.recorder_id=?",List.of(user)); String where=scope.sql(); var args=new ArrayList<>(scope.args());
+        if(accountId!=null) { where+=" AND (e.account_id=? OR e.target_account_id=?)"; args.add(accountId); args.add(accountId); }
         if(month!=null) { var ym=month(month); where+=" AND e.entry_date>=? AND e.entry_date<?"; args.add(ym.atDay(1)); args.add(ym.plusMonths(1).atDay(1)); }
         long total=count("SELECT COUNT(*) FROM ledger_entry e WHERE "+where,args.toArray());
         args.add(size); args.add((page-1)*size);

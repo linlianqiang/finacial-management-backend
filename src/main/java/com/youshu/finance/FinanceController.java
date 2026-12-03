@@ -77,6 +77,18 @@ public class FinanceController {
     public ApiResponse<Map<String,Object>> account(@RequestAttribute(SESSION) Session s,@PathVariable String id) {
         return ApiResponse.ok(service.accountDetail(s.user().id(),id));
     }
+    @PostMapping("/accounts/{id}/entries")
+    public ApiResponse<Map<String,Object>> createAccountEntry(@RequestAttribute(SESSION) Session s,@PathVariable String id,
+            @Valid @RequestBody AccountEntryRequest r,
+            @RequestHeader(value="Idempotency-Key",required=false) String requestKey) {
+        return ApiResponse.ok(service.createAccountEntry(s.user().id(),id,r,requestKey));
+    }
+    @GetMapping("/accounts/{id}/entries")
+    public ApiResponse<Map<String,Object>> accountEntries(@RequestAttribute(SESSION) Session s,@PathVariable String id,
+            @RequestParam(required=false) String month,@RequestParam(defaultValue="1") int page,
+            @RequestParam(defaultValue="20") int size) {
+        return ApiResponse.ok(service.accountEntries(s.user().id(),id,month,page,size));
+    }
     @PutMapping("/accounts/{id}")
     public ApiResponse<Map<String,Object>> updateAccount(@RequestAttribute(SESSION) Session s,@PathVariable String id,@Valid @RequestBody AccountUpdateRequest r) {
         return ApiResponse.ok(service.updateAccount(s.user().id(),id,r));
