@@ -39,9 +39,6 @@ public final class FinanceModels {
             this(name,type,openingBalance,openingDebt,openingDate,billDay,repaymentDay,null,null,null,null);
         }
     }
-    public record AccountEntryRequest(@NotNull EntryType type,
-            @NotNull @DecimalMin("0.01") @DecimalMax("99999999") @Digits(integer=8, fraction=2) BigDecimal amount,
-            @Size(max=100) String note) {}
     public record EntryRequest(String bookId, String accountId, String targetAccountId, @NotNull EntryType type,
             @NotNull @DecimalMin("0.01") @DecimalMax("99999999") @Digits(integer=8, fraction=2) BigDecimal amount,
             @Size(max=24) String category, @NotNull LocalDate date, @Size(max=100) String note,

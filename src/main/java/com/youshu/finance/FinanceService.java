@@ -88,7 +88,26 @@ public class FinanceService {
     public Map<String,Object> metadata(String user) {
         return Map.of("expenseCategories", categories(user, EntryType.EXPENSE),
                 "incomeCategories", categories(user, EntryType.INCOME), "accountTypes", AccountType.values(),
-                "bookKinds", BookKind.values(), "entryTypes", EntryType.values(), "currency", "CNY", "timezone", "Asia/Shanghai");
+                "bookKinds", BookKind.values(), "entryTypes", EntryType.values(), "currency", "CNY", "timezone", "Asia/Shanghai",
+                "banks", List.of(
+                    Map.of("code", "icbc", "name", "工商银行"),
+                    Map.of("code", "abc", "name", "农业银行"),
+                    Map.of("code", "boc", "name", "中国银行"),
+                    Map.of("code", "ccb", "name", "建设银行"),
+                    Map.of("code", "cmb", "name", "招商银行"),
+                    Map.of("code", "comm", "name", "交通银行"),
+                    Map.of("code", "psbc", "name", "邮储银行"),
+                    Map.of("code", "spdb", "name", "浦发银行"),
+                    Map.of("code", "cmbc", "name", "民生银行"),
+                    Map.of("code", "cib", "name", "兴业银行"),
+                    Map.of("code", "citic", "name", "中信银行"),
+                    Map.of("code", "ceb", "name", "光大银行"),
+                    Map.of("code", "pingan", "name", "平安银行"),
+                    Map.of("code", "hxb", "name", "华夏银行"),
+                    Map.of("code", "cgb", "name", "广发银行"),
+                    Map.of("code", "bob", "name", "北京银行"),
+                    Map.of("code", "bosc", "name", "上海银行"),
+                    Map.of("code", "nbcb", "name", "宁波银行")));
     }
 
     private List<String> categories(String user, EntryType type) {
@@ -245,6 +264,78 @@ public class FinanceService {
     public Map<String,Object> accountDetail(String user,String accountId) { return accountView(account(user,accountId,false)); }
 
     @Transactional
+    public Map<String,Object> saveAccountPayload(String user, String accountId, Map<String,Object> input) {
+        lock();
+        Map<String,Object> values=new java.util.HashMap<>();
+        if(accountId!=null) values.putAll(accountDetail(user,accountId));
+        values.putAll(input);
+        if(accountId!=null) {
+            for(String field:List.of("type","openingDate"))
+                if(!input.containsKey(field)) values.put(field,accountDetail(user,accountId).get(field));
+        }
+        Object name=values.get("name");
+        require(name instanceof String && !((String)name).trim().isEmpty() && ((String)name).trim().length()<=30,"账户名称须为 1～30 字");
+        values.put("name",((String)name).trim());
+        String type=String.valueOf(values.get("type"));
+        for(String field:List.of("billDay","repaymentDay","loanPeriods","remainingPeriods")) {
+            Object value=values.get(field);
+            if(value!=null) require(value.toString().matches("[0-9]+"),field+" 须为整数");
+        }
+        if(values.get("openingDate")!=null) {
+            String date=values.get("openingDate").toString();
+            require(date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"),"日期须为 YYYY-MM-DD");
+            try { LocalDate.parse(date); } catch(java.time.DateTimeException ex) { require(false,"期初日期不合法"); }
+        }
+
+        for(String field:List.of("openingBalance","openingDebt","openingDate","type")) require(values.get(field)!=null,field+" 必填");
+        for(String field:List.of("availableCredit","holdingValue","investmentCash","openingBalance","openingDebt","installmentAmount","remainingLoan")) {
+            if(values.get(field)==null) continue;
+            try {
+                BigDecimal amount=new BigDecimal(values.get(field).toString());
+                require(amount.signum()>=0 && amount.scale()<=2 && amount.compareTo(new BigDecimal("999999999"))<=0,field+" 必须为非负且最多两位小数的金额");
+                values.put(field,amount);
+            } catch(NumberFormatException ex) { require(false,field+" 金额格式错误"); }
+        }
+        require(type.equals("CREDIT_CARD") || values.get("availableCredit")==null,"可用额度仅适用于信用卡");
+        boolean investment=type.equals("INVESTMENT");
+        require(investment || (values.get("investmentKind")==null && values.get("holdingValue")==null && values.get("investmentCash")==null),"投资信息仅适用于投资账户");
+        if(investment && (accountId==null || values.get("investmentKind")!=null || values.get("holdingValue")!=null || values.get("investmentCash")!=null)) {
+            require(List.of("FUND","STOCK").contains(String.valueOf(values.get("investmentKind"))),"investmentKind 须为 FUND 或 STOCK");
+            require(values.get("holdingValue")!=null && values.get("investmentCash")!=null,"持仓市值和账户现金必填");
+            require(((BigDecimal)values.get("holdingValue")).add((BigDecimal)values.get("investmentCash")).compareTo((BigDecimal)values.get("openingBalance"))==0,"期初资产必须等于持仓市值加账户现金");
+        }
+        if(List.of("DEBIT_CARD","CASH","DIGITAL","RECEIVABLE","INVESTMENT").contains(type)) require(((BigDecimal)values.get("openingDebt")).signum()==0,"该账户类型期初负债须为零");
+        if(List.of("MORTGAGE","LIABILITY").contains(type)) require(((BigDecimal)values.get("openingBalance")).signum()==0,"该账户类型期初资产须为零");
+        if(type.equals("MORTGAGE")) {
+            for(String field:List.of("loanPeriods","remainingPeriods","installmentAmount","remainingLoan"))
+                if(accountId==null || input.containsKey(field)) require(values.get(field)!=null,field+" 必填");
+        }
+        Map<String,Object> core=new java.util.HashMap<>();
+        for(String field:List.of("name","type","openingBalance","openingDebt","openingDate","billDay","repaymentDay","loanPeriods","remainingPeriods","installmentAmount","remainingLoan")) core.put(field,values.get(field));
+        try {
+            if(accountId==null) {
+                AccountRequest request=json.convertValue(core,AccountRequest.class);
+                validateAccountPayload(request);
+                accountId=String.valueOf(createAccount(user,request).get("id"));
+            } else {
+                AccountUpdateRequest request=json.convertValue(core,AccountUpdateRequest.class);
+                validateAccountPayload(request);
+                updateAccount(user,accountId,request);
+            }
+        } catch(IllegalArgumentException ex) { require(false,"账户字段格式或类型不正确"); }
+        db.update("UPDATE ledger_account SET available_credit=?,investment_kind=?,holding_value=?,investment_cash=? WHERE id=?",
+            values.get("availableCredit"),values.get("investmentKind"),values.get("holdingValue"),values.get("investmentCash"),accountId);
+        return accountDetail(user,accountId);
+    }
+
+    private void validateAccountPayload(Object request) {
+        try(var factory=jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+            var errors=factory.getValidator().validate(request);
+            require(errors.isEmpty(),errors.stream().map(e->e.getPropertyPath()+": "+e.getMessage()).sorted().findFirst().orElse("参数错误"));
+        }
+    }
+
+    @Transactional
     public Map<String,Object> createAccount(String user,AccountRequest request) {
         lock();
         require(!request.openingDate().isAfter(today()),"期初日期不能晚于今天");
@@ -288,6 +379,7 @@ public class FinanceService {
         if(remaining==null) remaining=(Integer)current.get("remainingPeriods");
         if(installment==null) installment=(BigDecimal)current.get("installmentAmount");
         if(loan==null) loan=(BigDecimal)current.get("remainingLoan");
+        if(periods==null && remaining==null && installment==null && loan==null) return;
         require(periods!=null && remaining!=null && installment!=null && loan!=null,"房贷账户必须填写贷款期数、剩余期数、每期还款额和剩余总贷款");
         require(periods>0 && remaining>=0 && remaining<=periods,"剩余期数须在零和贷款期数之间");
         require(installment.signum()>=0 && loan.signum()>=0,"贷款金额不能为负数");
@@ -391,13 +483,6 @@ public class FinanceService {
     }
 
     @Transactional
-    public Map<String,Object> createAccountEntry(String user,String accountId,AccountEntryRequest r,String requestKey) {
-        account(user,accountId,true);
-        require(r.type()==EntryType.INCOME || r.type()==EntryType.EXPENSE,"账户记一笔仅支持收入或支出");
-        return createEntry(user,new EntryRequest(null,accountId,null,r.type(),r.amount(),"其他",today(),r.note(),null),requestKey);
-    }
-
-    @Transactional
     public Map<String,Object> createEntry(String user,EntryRequest r,String requestKey) {
         lock();
         String requestHash=null;
@@ -459,7 +544,7 @@ public class FinanceService {
             // Accounts are independent; only explicit book attribution determines this scope.
             return new Scope("e.deleted=FALSE AND e.book_id=?",List.of(bookId));
         }
-        return new Scope("e.deleted=FALSE AND e.account_id IS NULL AND e.target_account_id IS NULL AND e.recorder_id=? AND " + (unassigned?"e.book_id IS NULL":"(e.book_id IS NULL OR EXISTS (SELECT 1 FROM book_member m WHERE m.book_id=e.book_id AND m.user_id=?))"),
+        return new Scope("e.deleted=FALSE AND e.recorder_id=? AND " + (unassigned?"e.book_id IS NULL":"(e.book_id IS NULL OR EXISTS (SELECT 1 FROM book_member m WHERE m.book_id=e.book_id AND m.user_id=?))"),
                 unassigned?List.of(user):List.of(user,user));
     }
 

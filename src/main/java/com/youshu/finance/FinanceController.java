@@ -54,8 +54,8 @@ public class FinanceController {
         service.deleteBook(s.user().id(),id,confirm); return ApiResponse.ok(null);
     }
     @PostMapping("/accounts")
-    public ApiResponse<Map<String,Object>> createAccount(@RequestAttribute(SESSION) Session s,@Valid @RequestBody AccountRequest r) {
-        return ApiResponse.ok(service.createAccount(s.user().id(),r));
+    public ApiResponse<Map<String,Object>> createAccount(@RequestAttribute(SESSION) Session s,@RequestBody Map<String,Object> r) {
+        return ApiResponse.ok(service.saveAccountPayload(s.user().id(),null,r));
     }
     @GetMapping("/accounts/summary")
     public ApiResponse<Map<String,Object>> accountSummary(@RequestAttribute(SESSION) Session s) {
@@ -77,12 +77,6 @@ public class FinanceController {
     public ApiResponse<Map<String,Object>> account(@RequestAttribute(SESSION) Session s,@PathVariable String id) {
         return ApiResponse.ok(service.accountDetail(s.user().id(),id));
     }
-    @PostMapping("/accounts/{id}/entries")
-    public ApiResponse<Map<String,Object>> createAccountEntry(@RequestAttribute(SESSION) Session s,@PathVariable String id,
-            @Valid @RequestBody AccountEntryRequest r,
-            @RequestHeader(value="Idempotency-Key",required=false) String requestKey) {
-        return ApiResponse.ok(service.createAccountEntry(s.user().id(),id,r,requestKey));
-    }
     @GetMapping("/accounts/{id}/entries")
     public ApiResponse<Map<String,Object>> accountEntries(@RequestAttribute(SESSION) Session s,@PathVariable String id,
             @RequestParam(required=false) String month,@RequestParam(defaultValue="1") int page,
@@ -90,8 +84,8 @@ public class FinanceController {
         return ApiResponse.ok(service.accountEntries(s.user().id(),id,month,page,size));
     }
     @PutMapping("/accounts/{id}")
-    public ApiResponse<Map<String,Object>> updateAccount(@RequestAttribute(SESSION) Session s,@PathVariable String id,@Valid @RequestBody AccountUpdateRequest r) {
-        return ApiResponse.ok(service.updateAccount(s.user().id(),id,r));
+    public ApiResponse<Map<String,Object>> updateAccount(@RequestAttribute(SESSION) Session s,@PathVariable String id,@RequestBody Map<String,Object> r) {
+        return ApiResponse.ok(service.saveAccountPayload(s.user().id(),id,r));
     }
     @DeleteMapping("/accounts/{id}")
     public ApiResponse<Void> deleteAccount(@RequestAttribute(SESSION) Session s,@PathVariable String id,@RequestParam(defaultValue="false") boolean confirm) {

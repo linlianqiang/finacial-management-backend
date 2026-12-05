@@ -315,31 +315,122 @@ GET、PUT、DELETE /api/accounts/{id} 仅本人可操作。
    分页加载到累计条数达到 total 时停止；参数错误按现有 400 错误处理。
 
 
-### 首页账单简化接入规则
+### 账单统一记账接入规则
 
-首页账单及其“记一笔”入口不展示账户名称、账户筛选、余额、付款/收款账户、转账或还款入口。账单仅展示收支类型、金额、分类、日期、备注及可选账本。
+账户页移除单独的“记一笔”按钮和弹窗，删除 POST /api/accounts/{id}/entries 接入；GET /api/accounts/{id}/entries 继续用于账户明细。统一从账单模块新增收支。
 
-- 新增首页账单调用 `POST /api/entries`，仅传 bookId（可选）、type（INCOME/EXPENSE）、amount、category、date、note；不传 accountId、targetAccountId。这样的记录不会改变账户余额。
-- 列表和详情不渲染 accountId、targetAccountId、accountName；账户相关接口无需在首页加载。
-- 历史转账不作为收支展示；当前通用流水接口仍可能返回 TRANSFER，前端过滤展示时须继续按接口分页，不能以过滤后的条数判断是否加载完毕。
-- 历史有关联账户的记录不会自动解除关联；此次调整不迁移历史数据。现有账户流水接口继续供独立资产模块使用。
-- 本仓库的 assets/preview.html 为静态设计稿；实际小程序需按本规则同步调整。
+1. 打开新增表单加载 GET /api/metadata（分类）、GET /api/accounts（本人账户）；账本可选，账户也可选，两者独立。共享账本也只能选择本人账户。
+2. 携带 Authorization: Bearer <token>，调用 POST /api/entries；建议携带 Idempotency-Key（UUID），同一次提交重试复用，下一笔生成新值。
 
-### 账户列表：记一笔
-
-每个账户提供“记一笔”按钮，弹窗只有收入/支出、金额、备注。无需选择账本、分类或日期。
-
-`POST /api/accounts/{id}/entries`，携带 Bearer Token：
 ```json
-{"type":"EXPENSE","amount":25.50,"note":"午餐"}
+{
+  "accountId": "所选账户ID",
+  "type": "EXPENSE",
+  "amount": 25.50,
+  "category": "餐饮",
+  "date": "2026-12-05",
+  "note": "午餐"
+}
 ```
-- type 必填，仅 INCOME / EXPENSE；不支持 TRANSFER。
-- amount 必填，单位元，0.01—99999999，最多两位小数；收入和支出均传正数。
-- note 可省略，最多 100 字。
-- 服务端使用上海时区当天日期、内部分类“其他”，不关联账本；仅允许操作本人账户。
-- 返回统一包装下的流水对象（含 id、accountId、type、amount、entryDate、note、version）。
-- 可传 Idempotency-Key（8—128 位字母、数字、下划线、短横线）防重复提交；同一次提交重试复用原 key，不同记账使用新 key。
-- 成功后关闭弹窗，刷新账户列表、当前账户明细及我的资产汇总。记账不会自动将账户关联到我的资产。
-- 参数错误返回 400；非本人或不存在的账户返回 404；余额不足等业务冲突返回 409。
-- 收入/支出按既有账户规则更新余额或负债；失败不保存记录、不改变余额。
-- 首页无账本筛选的流水列表及月/年统计排除账户关联流水；账户明细仍使用 GET /api/accounts/{id}/entries。此前“首页通用流水可能返回转账”的说明对该无账本筛选场景不再适用。
+
+- type 为 INCOME 或 EXPENSE；amount 为正数，单位元，最多两位小数；category 使用 metadata 对应类型中的值。
+- 不选账户时省略 accountId 或传 null，不传空字符串；bookId 同理。收支不传 targetAccountId。
+- date 必填，不能晚于今天；选择账户后不能早于账户期初日期。note 最多 100 字。
+- 普通账户收入增加余额、支出减少余额；负债类账户收入优先抵扣负债，支出优先使用余额，不足部分增加负债。以服务端返回的余额/负债为准。
+- 不选账户只记收支，不影响账户余额。选择账户后同一笔同时出现在账单和账户明细中，前端不要再创建第二笔账户流水。
+- GET /api/entries 及月/年统计包含关联账户的收支；转账不计入收支统计。历史账户收支同样按此规则展示，不迁移或重复生成数据。
+- 新增成功刷新账单列表、收支统计、账户列表/详情/明细及资产汇总。账户是否纳入资产汇总仍由已有的关联设置决定。
+- 修改使用 PUT /api/entries/{id}，提交完整表单及当前 version，保留或明确更换 accountId；删除使用 DELETE /api/entries/{id}?version=当前版本&confirm=true。服务端自动重算受影响账户。
+- 响应日期字段为 entryDate；详情回填时映射到请求的 date。非本人账户返回 404，参数错误返回 400，余额不足或版本冲突返回 409。
+- 本仓库不包含实际小程序源码，前端需同步移除账户入口并调整账单表单。
+
+### 新增账户银行菜单
+
+`GET /metadata` 返回 `banks` 数组，每项包含稳定且唯一的 `code` 和展示名称 `name`，数组顺序即展示顺序。银行名单由后端维护；Logo 由前端本地资源维护，缺少对应资源时显示通用银行图标。微信和支付宝由前端默认选中，房贷入口单独展示。
+
+```json
+[
+  {
+    "code": "icbc",
+    "name": "工商银行"
+  },
+  {
+    "code": "abc",
+    "name": "农业银行"
+  },
+  {
+    "code": "boc",
+    "name": "中国银行"
+  },
+  {
+    "code": "ccb",
+    "name": "建设银行"
+  },
+  {
+    "code": "cmb",
+    "name": "招商银行"
+  },
+  {
+    "code": "comm",
+    "name": "交通银行"
+  },
+  {
+    "code": "psbc",
+    "name": "邮储银行"
+  },
+  {
+    "code": "spdb",
+    "name": "浦发银行"
+  },
+  {
+    "code": "cmbc",
+    "name": "民生银行"
+  },
+  {
+    "code": "cib",
+    "name": "兴业银行"
+  },
+  {
+    "code": "citic",
+    "name": "中信银行"
+  },
+  {
+    "code": "ceb",
+    "name": "光大银行"
+  },
+  {
+    "code": "pingan",
+    "name": "平安银行"
+  },
+  {
+    "code": "hxb",
+    "name": "华夏银行"
+  },
+  {
+    "code": "cgb",
+    "name": "广发银行"
+  },
+  {
+    "code": "bob",
+    "name": "北京银行"
+  },
+  {
+    "code": "bosc",
+    "name": "上海银行"
+  },
+  {
+    "code": "nbcb",
+    "name": "宁波银行"
+  }
+]
+```
+
+### 账户弹窗登记与扩展字段
+
+POST /api/accounts 每次保存创建一个账户，同名、同银行允许重复新增；取消弹窗不调用接口。GET /api/accounts/{id} 返回全部登记信息。PUT /api/accounts/{id} 未传字段保留原值，可空字段显式 null 清空；type 不可变更。
+
+信用卡新增 availableCredit（非负，最多两位小数），不参与资产负债计算；billDay、repaymentDay 可为 null 或 1～31，不比较先后。投资账户新增 investmentKind（FUND/STOCK）、holdingValue、investmentCash，期初资产必须精确等于后两项之和。历史投资账户无这些字段时继续保留期初资产。上述投资金额是手动登记信息，不是实时行情。
+
+房贷辅助字段不重复计入负债；实际资产负债使用期初金额及流水。金额接受 JSON 数字或十进制字符串，内部使用整数分及 BigDecimal 精确计算。响应暂沿用 JSON 数字。账户归属校验失败返回 404，参数错误返回 400。此次未增加 Idempotency-Key 支持，客户端应防止重复提交。
+
+已有数据库上线前执行 docs/database/add-account-extensions.sql；新库初始化脚本已包含四个可空扩展列。

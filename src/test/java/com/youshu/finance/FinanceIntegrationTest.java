@@ -41,18 +41,39 @@ class FinanceIntegrationTest {
         }
     }
     @Test
-    void accountQuickEntryIsIndependentOfHomeBills() throws Exception {
+    void accountExtensionsRoundTripAndPartialUpdate() throws Exception {
+        var input=new HashMap<String,Object>(Map.of("name","信用卡","type","CREDIT_CARD","openingDate",DATE.toString(),"openingBalance",0,"openingDebt","8000.00","availableCredit","22000.00","billDay",10,"repaymentDay",28));
+        var first=service.saveAccountPayload("owner",null,input);
+        String id=first.get("id").toString();
+        assertThat(service.saveAccountPayload("owner",null,input).get("id")).isNotEqualTo(id);
+        var update=new HashMap<String,Object>(); update.put("billDay",null);
+        var result=service.saveAccountPayload("owner",id,update);
+        assertThat(result.get("billDay")).isNull();
+        assertThat(result.get("repaymentDay")).isEqualTo(28);
+        assertThat(result.get("availableCredit").toString()).isEqualTo("22000.00");
+        money(result,"debt","8000"); money(result,"balance","0");
+        http("stranger","GET","/api/accounts/"+id,null,404);
+        var fund=new HashMap<String,Object>(Map.of("name","基金","type","INVESTMENT","openingDate",DATE.toString(),"openingBalance","28000","openingDebt",0,"investmentKind","FUND","holdingValue","25000","investmentCash","3000"));
+        var saved=service.saveAccountPayload("owner",null,fund);
+        assertThat(service.accountDetail("owner",saved.get("id").toString()).get("investmentKind")).isEqualTo("FUND");
+        fund.put("openingBalance","28001");
+        status(()->service.saveAccountPayload("owner",null,fund),400);
+        input.put("availableCredit","0.001");
+        status(()->service.saveAccountPayload("owner",null,input),400);
+    }
+
+    @Test
+    void billsUpdateAccountsAndRemainVisible() throws Exception {
         String a=account(null,AccountType.CASH,"100","0");
-        http("owner","POST","/api/accounts/"+a+"/entries",
-                Map.of("type","INCOME","amount",20,"note","补充"),200);
-        http("owner","POST","/api/accounts/"+a+"/entries",
-                Map.of("type","EXPENSE","amount",5),200);
+        http("owner","POST","/api/entries",
+                Map.of("accountId",a,"type","INCOME","amount",20,"category","其他","date",DATE.toString()),200);
+        http("owner","POST","/api/entries",
+                Map.of("accountId",a,"type","EXPENSE","amount",5,"category","其他","date",DATE.toString()),200);
         money(service.accountDetail("owner",a),"balance","115");
         assertThat(service.accountEntries("owner",a,null,1,20).get("total")).isEqualTo(2L);
-        assertThat(service.entries("owner",null,null,false,1,20).get("total")).isEqualTo(0L);
-        http("member","POST","/api/accounts/"+a+"/entries",Map.of("type","INCOME","amount",1),404);
-        http("owner","POST","/api/accounts/"+a+"/entries",Map.of("type","TRANSFER","amount",1),400);
-        http("owner","POST","/api/accounts/"+a+"/entries",Map.of("type","EXPENSE","amount",0),400);
+        assertThat(service.entries("owner",null,null,false,1,20).get("total")).isEqualTo(2L);
+        http("member","POST","/api/entries",
+                Map.of("accountId",a,"type","INCOME","amount",1,"category","其他","date",DATE.toString()),404);
     }
 
     @Test
@@ -232,7 +253,7 @@ class FinanceIntegrationTest {
         money(service.monthlySummary("owner",null,"2026-01"),"expense","12.34");
         String book=book(BookKind.PERSONAL), account=account(book,AccountType.CASH,"100","0");
         service.updateEntry("owner",id(unassigned),request(book,account,null,EntryType.EXPENSE,"12.34",1));
-        money(service.accountDetail("owner",account),"balance","87.66"); money(service.monthlySummary("owner",null,"2026-01"),"expense","0");
+        money(service.accountDetail("owner",account),"balance","87.66"); money(service.monthlySummary("owner",null,"2026-01"),"expense","12.34");
         money(service.monthlySummary("owner",book,"2026-01"),"expense","12.34");
         assertThat(service.entries("owner",null,null,true,1,20).get("total")).isEqualTo(0L);
     }
@@ -250,7 +271,7 @@ class FinanceIntegrationTest {
         var memberEntry=entry("member",book,null,null,EntryType.EXPENSE,"20");
         service.updateEntry("owner",id(memberEntry),request(book,null,null,EntryType.EXPENSE,"15",1));
         money(service.monthlySummary("member",null,"2026-01"),"expense","15");
-        money(service.monthlySummary("owner",null,"2026-01"),"expense","0");
+        money(service.monthlySummary("owner",null,"2026-01"),"expense","10");
         money(service.monthlySummary("member",book,"2026-01"),"expense","25");
         status(()->service.invite("member",book),403); status(()->service.deleteAccount("member",account,true),404);
         assertThat(service.audits("owner",book,1,100).get("total")).isNotNull();
