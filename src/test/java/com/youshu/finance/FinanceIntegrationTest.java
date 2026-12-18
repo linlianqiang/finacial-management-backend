@@ -41,6 +41,49 @@ class FinanceIntegrationTest {
         }
     }
     @Test
+    void creditLimitPersistsAndManualNetAssetsWin() {
+        var input=new HashMap<String,Object>(Map.of("name","信用卡","type","CREDIT_CARD","openingDate",DATE.toString(),"openingBalance",0,"openingDebt",1500,"creditLimit","10000.00","availableCredit","8000.00"));
+        var created=service.saveAccountPayload("owner",null,input);
+        String id=created.get("id").toString();
+        money(created,"creditLimit","10000");
+        money(created,"netAssets","-1500");
+        var updated=service.saveAccountPayload("owner",id,Map.of("name","新名称"));
+        money(updated,"creditLimit","10000");
+        money(updated,"debt","1500");
+        status(()->service.saveAccountPayload("owner",id,Map.of("availableCredit",10001)),400);
+        status(()->service.saveAccountPayload("owner",id,Map.of("creditLimit",-1)),400);
+        input.put("type","CASH");input.put("openingDebt",0);input.remove("availableCredit");
+        status(()->service.saveAccountPayload("owner",null,input),400);
+    }
+
+    @Test
+    void mortgageAutomaticallyReducesDebtWithoutDoubleCountingManualPayment() {
+        LocalDate today=LocalDate.now(ZoneId.of("Asia/Shanghai"));
+        LocalDate due=today.minusDays(1);
+        var input=new HashMap<String,Object>(Map.of("name","房贷","type","MORTGAGE","openingDate",today.toString(),"openingBalance",0,"openingDebt",300,"mortgageStartDate",due.toString(),"loanPeriods",4,"installmentAmount",100));
+        var created=service.saveAccountPayload("owner",null,input);
+        String id=created.get("id").toString();
+        money(created,"debt","300");
+        assertThat(created.get("remainingPeriods")).isEqualTo(3);
+        db.update("UPDATE ledger_account SET opening_date=?,mortgage_effective_date=? WHERE id=?",due,due,id);
+        money(service.accountDetail("owner",id),"debt","200");
+        money(service.accountDetail("owner",id),"debt","200");
+        service.createEntry("owner",new EntryRequest(null,id,null,EntryType.INCOME,new BigDecimal("40"),"其他",due,null,null),null);
+        money(service.accountDetail("owner",id),"debt","200");
+        service.settleMortgages();
+        money(service.accountDetail("owner",id),"remainingLoan","200");
+    }
+
+    @Test
+    void mortgageMonthEndAndDueDayBoundaries() {
+        LocalDate start=LocalDate.of(2024,1,31);
+        assertThat(MortgageSchedule.remaining(start,3,LocalDate.of(2024,2,29))).isEqualTo(2);
+        assertThat(MortgageSchedule.remaining(start,3,LocalDate.of(2024,3,1))).isEqualTo(1);
+        assertThat(MortgageSchedule.remaining(start,3,LocalDate.of(2024,3,31))).isEqualTo(1);
+        assertThat(MortgageSchedule.remaining(start,3,LocalDate.of(2024,4,1))).isZero();
+    }
+
+    @Test
     void accountExtensionsRoundTripAndPartialUpdate() throws Exception {
         var input=new HashMap<String,Object>(Map.of("name","信用卡","type","CREDIT_CARD","openingDate",DATE.toString(),"openingBalance",0,"openingDebt","8000.00","availableCredit","22000.00","billDay",10,"repaymentDay",28));
         var first=service.saveAccountPayload("owner",null,input);

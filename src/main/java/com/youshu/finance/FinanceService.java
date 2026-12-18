@@ -246,11 +246,20 @@ public class FinanceService {
     @Transactional
     public List<Map<String,Object>> allAccounts(String user) {
         ensureDefaultAccounts(user);
+        lock();
+        refreshMortgages(user);
         return rows("SELECT * FROM ledger_account WHERE owner_id=? ORDER BY created_at,id",user)
                 .stream().map(this::accountView).toList();
     }
     private Map<String,Object> accountView(Map<String,Object> row) {
         var result=moneyFields(row,"openingBalance","openingDebt","balance","debt");
+        if(row.get("mortgageStartDate")!=null) {
+            LocalDate start=(LocalDate)row.get("mortgageStartDate");
+            int total=((Number)row.get("loanPeriods")).intValue();
+            result.put("repaymentEndDate",start.plusMonths(total-1));
+            result.put("remainingPeriods",MortgageSchedule.remaining(start,total,today()));
+            result.put("remainingLoan",money(number(row,"debt")));
+        }
         result.put("netAssets",money(number(row,"balance")-number(row,"debt")));
         result.put("assetLinked", assetLinked(row));
         result.put("isDefault", isDefaultAccount(row));
@@ -261,7 +270,29 @@ public class FinanceService {
         var result=one("SELECT * FROM ledger_account WHERE id=? AND owner_id=?",accountId,user);
         return result;
     }
-    public Map<String,Object> accountDetail(String user,String accountId) { return accountView(account(user,accountId,false)); }
+    @Transactional
+    public Map<String,Object> accountDetail(String user,String accountId) {
+        lock();
+        var row=account(user,accountId,false);
+        if(row.get("mortgageStartDate")!=null) recalculate(Set.of(accountId));
+        return accountView(account(user,accountId,false));
+    }
+
+    private void refreshMortgages(String user) {
+        var ids=new HashSet<String>();
+        for(var a:rows("SELECT id FROM ledger_account WHERE owner_id=? AND mortgage_start_date IS NOT NULL",user)) ids.add(string(a,"id"));
+        recalculate(ids);
+    }
+
+    @org.springframework.scheduling.annotation.Scheduled(cron="0 1 0 * * *", zone="Asia/Shanghai")
+    @Transactional
+    public void settleMortgages() {
+        lock();
+        var ids=new HashSet<String>();
+        for(var a:rows("SELECT id FROM ledger_account WHERE mortgage_start_date IS NOT NULL")) ids.add(string(a,"id"));
+        recalculate(ids);
+    }
+
 
     @Transactional
     public Map<String,Object> saveAccountPayload(String user, String accountId, Map<String,Object> input) {
@@ -269,6 +300,11 @@ public class FinanceService {
         Map<String,Object> values=new java.util.HashMap<>();
         if(accountId!=null) values.putAll(accountDetail(user,accountId));
         values.putAll(input);
+        if(accountId!=null && values.get("mortgageStartDate")!=null) {
+            var baseline=account(user,accountId,false);
+            for(String field:List.of("openingDebt","openingBalance","openingDate"))
+                if(input.containsKey(field)) require(field.equals("openingDate") ? String.valueOf(values.get(field)).equals(String.valueOf(baseline.get(field))) : new BigDecimal(values.get(field).toString()).compareTo((BigDecimal)accountView(baseline).get(field))==0,"自动还款账户不可修改期初基准");
+        }
         if(accountId!=null) {
             for(String field:List.of("type","openingDate"))
                 if(!input.containsKey(field)) values.put(field,accountDetail(user,accountId).get(field));
@@ -288,7 +324,7 @@ public class FinanceService {
         }
 
         for(String field:List.of("openingBalance","openingDebt","openingDate","type")) require(values.get(field)!=null,field+" 必填");
-        for(String field:List.of("availableCredit","holdingValue","investmentCash","openingBalance","openingDebt","installmentAmount","remainingLoan")) {
+        for(String field:List.of("creditLimit","availableCredit","holdingValue","investmentCash","openingBalance","openingDebt","installmentAmount","remainingLoan")) {
             if(values.get(field)==null) continue;
             try {
                 BigDecimal amount=new BigDecimal(values.get(field).toString());
@@ -297,6 +333,9 @@ public class FinanceService {
             } catch(NumberFormatException ex) { require(false,field+" 金额格式错误"); }
         }
         require(type.equals("CREDIT_CARD") || values.get("availableCredit")==null,"可用额度仅适用于信用卡");
+        require(type.equals("CREDIT_CARD") || values.get("creditLimit")==null,"信用卡额度仅适用于信用卡");
+        if(values.get("creditLimit")!=null && values.get("availableCredit")!=null)
+            require(((BigDecimal)values.get("availableCredit")).compareTo((BigDecimal)values.get("creditLimit"))<=0,"剩余额度不能超过信用卡总额度");
         boolean investment=type.equals("INVESTMENT");
         require(investment || (values.get("investmentKind")==null && values.get("holdingValue")==null && values.get("investmentCash")==null),"投资信息仅适用于投资账户");
         if(investment && (accountId==null || values.get("investmentKind")!=null || values.get("holdingValue")!=null || values.get("investmentCash")!=null)) {
@@ -306,6 +345,28 @@ public class FinanceService {
         }
         if(List.of("DEBIT_CARD","CASH","DIGITAL","RECEIVABLE","INVESTMENT").contains(type)) require(((BigDecimal)values.get("openingDebt")).signum()==0,"该账户类型期初负债须为零");
         if(List.of("MORTGAGE","LIABILITY").contains(type)) require(((BigDecimal)values.get("openingBalance")).signum()==0,"该账户类型期初资产须为零");
+        LocalDate mortgageStart=null;
+        if(values.get("mortgageStartDate")!=null) {
+            require(type.equals("MORTGAGE"),"房贷起始还款日仅适用于房贷");
+            try { mortgageStart=LocalDate.parse(values.get("mortgageStartDate").toString()); }
+            catch(java.time.DateTimeException ex) { throw bad("房贷起始还款日不合法"); }
+            int total;
+            try { total=Integer.parseInt(String.valueOf(values.get("loanPeriods"))); }
+            catch(NumberFormatException ex) { throw bad("贷款期数须为整数"); }
+            require(total>0 && total<=1200,"贷款期数须为 1～1200");
+            values.put("remainingPeriods",MortgageSchedule.remaining(mortgageStart,total,today()));
+            if(accountId==null) {
+                values.put("openingDate",today().toString());
+                if(values.get("remainingLoan")==null && values.get("installmentAmount")!=null)
+                    values.put("remainingLoan",((BigDecimal)values.get("installmentAmount")).multiply(BigDecimal.valueOf((Integer)values.get("remainingPeriods"))));
+                require(values.get("remainingLoan")!=null,"剩余贷款必填");
+                values.put("openingDebt",values.get("remainingLoan"));
+            } else if(input.containsKey("mortgageStartDate") || input.containsKey("loanPeriods") || input.containsKey("installmentAmount")) {
+                var old=account(user,accountId,false);
+                if(old.get("mortgageStartDate")!=null)
+                    require(mortgageStart.equals(old.get("mortgageStartDate")) && values.get("loanPeriods").toString().equals(old.get("loanPeriods").toString()) && ((BigDecimal)values.get("installmentAmount")).compareTo((BigDecimal)old.get("installmentAmount"))==0,"自动还款启用后不可修改还款计划");
+            }
+        }
         if(type.equals("MORTGAGE")) {
             for(String field:List.of("loanPeriods","remainingPeriods","installmentAmount","remainingLoan"))
                 if(accountId==null || input.containsKey(field)) require(values.get(field)!=null,field+" 必填");
@@ -323,8 +384,9 @@ public class FinanceService {
                 updateAccount(user,accountId,request);
             }
         } catch(IllegalArgumentException ex) { require(false,"账户字段格式或类型不正确"); }
-        db.update("UPDATE ledger_account SET available_credit=?,investment_kind=?,holding_value=?,investment_cash=? WHERE id=?",
-            values.get("availableCredit"),values.get("investmentKind"),values.get("holdingValue"),values.get("investmentCash"),accountId);
+        db.update("UPDATE ledger_account SET credit_limit=?,available_credit=?,investment_kind=?,holding_value=?,investment_cash=? WHERE id=?",
+            values.get("creditLimit"),values.get("availableCredit"),values.get("investmentKind"),values.get("holdingValue"),values.get("investmentCash"),accountId);
+        if(mortgageStart!=null) db.update("UPDATE ledger_account SET mortgage_start_date=?,mortgage_effective_date=COALESCE(mortgage_effective_date,?) WHERE id=?",mortgageStart,today(),accountId);
         return accountDetail(user,accountId);
     }
 
@@ -451,7 +513,30 @@ public class FinanceService {
             long balance=number(a,"openingBalance"), debt=number(a,"openingDebt");
             boolean debtType=Set.of("CREDIT_CARD","LIABILITY","MORTGAGE").contains(a.get("type"));
             var entries=rows("SELECT * FROM ledger_entry WHERE deleted=FALSE AND (account_id=? OR target_account_id=?) ORDER BY entry_date,created_at,id",accountId,accountId);
+            if(a.get("mortgageStartDate")!=null) {
+                LocalDate start=(LocalDate)a.get("mortgageStartDate");
+                LocalDate opening=(LocalDate)a.get("mortgageEffectiveDate");
+                if(opening==null) opening=(LocalDate)a.get("openingDate");
+                int total=((Number)a.get("loanPeriods")).intValue();
+                long installment=cents((BigDecimal)a.get("installmentAmount"));
+                var automatic=new ArrayList<Map<String,Object>>();
+                for(int i=0;i<total;i++) {
+                    LocalDate due=start.plusMonths(i);
+                    if(due.isBefore(opening) || !due.isBefore(today())) continue;
+                    LocalDate previous=i==0?start.minusMonths(1):start.plusMonths(i-1);
+                    long manual=0;
+                    for(var e:entries) {
+                        LocalDate date=(LocalDate)e.get("entryDate");
+                        if(date.isAfter(previous) && !date.isAfter(due) && (accountId.equals(e.get("targetAccountId")) || "INCOME".equals(e.get("type"))))
+                            manual=Math.addExact(manual,number(e,"amount"));
+                    }
+                    automatic.add(new HashMap<>(Map.of("entryDate",due,"amount",Math.max(0,installment-manual),"type","AUTO_MORTGAGE")));
+                }
+                entries.addAll(automatic);
+                entries.sort(Comparator.comparing(e->(LocalDate)e.get("entryDate")));
+            }
             for(var e:entries) {
+                if("AUTO_MORTGAGE".equals(e.get("type"))) { debt=Math.max(0,debt-number(e,"amount")); continue; }
                 long amount=number(e,"amount");
                 boolean incoming=accountId.equals(e.get("targetAccountId")) || "INCOME".equals(e.get("type"));
                 if(incoming) {

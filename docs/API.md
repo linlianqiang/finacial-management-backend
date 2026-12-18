@@ -434,3 +434,17 @@ POST /api/accounts 每次保存创建一个账户，同名、同银行允许重�
 房贷辅助字段不重复计入负债；实际资产负债使用期初金额及流水。金额接受 JSON 数字或十进制字符串，内部使用整数分及 BigDecimal 精确计算。响应暂沿用 JSON 数字。账户归属校验失败返回 404，参数错误返回 400。此次未增加 Idempotency-Key 支持，客户端应防止重复提交。
 
 已有数据库上线前执行 docs/database/add-account-extensions.sql；新库初始化脚本已包含四个可空扩展列。
+
+### 房贷自动还款（固定月供）
+
+创建账户可提交 `mortgageStartDate`（首期应还日期）、`loanPeriods`（1～1200）、`installmentAmount` 和可选 `remainingLoan`；仍提交 `openingDate`、`openingBalance: 0`、`openingDebt` 以兼容账户接口。后端将登记日作为期初基准，剩余贷款作为期初负债；未填剩余贷款时按计算剩余期数乘月供估算。首期日期与会计期初日期分别保存。
+
+列表、详情返回 `mortgageStartDate`、`repaymentEndDate`、自动计算的 `remainingPeriods` 和与实际 `debt` 一致的 `remainingLoan`。北京时间还款日次日减少一期；月末不足原日期时取月末，下月恢复原日。每日 00:01 重算，账户查询也即时补算，重复执行不会重复扣减。自动扣减仅从启用日开始，历史账户补录起始日不会追扣启用前的月份。
+
+默认已还款：每期按月供减少负债，最低为零，不自动扣其他资产账户、不生成收支流水。它是用户授权的固定月供记账规则，不是银行本金摊销模型。该期（上一还款日之后至本期还款日，含本期日）的转入或收入抵扣本期自动扣减额度，手动流水删除后重新计算。超过月供的手动还款仍按原流水规则处理；跨期补记须使用实际对应还款日期。自动还款不计入收支统计，实际负债及净资产使用重算结果。
+
+启用后不允许修改首期日期、总期数、月供和期初基准，避免重写历史负债。旧账户未补录首期日期则继续原手动模式。上线前执行 `docs/database/add-mortgage-schedule.sql`，再发布后端。
+
+### 信用卡总额度与手动净资产
+
+新增 `creditLimit`（元，非负、最多两位小数，仅信用卡）并在账户列表、详情返回。部分更新省略保留，旧数据为空。若同时有 `availableCredit`，要求剩余额度不大于总额度。额度差不会覆盖手动提交的期初金额。前端净资产默认 `availableCredit - creditLimit`，保存为 `openingBalance=max(net,0)`、`openingDebt=max(-net,0)`。新增数据库迁移 `docs/database/add-credit-limit.sql`。完整示例和房贷调用规则见 [账户接口调用说明](ACCOUNT-API-GUIDE.md)。
