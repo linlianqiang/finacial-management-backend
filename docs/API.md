@@ -2,7 +2,7 @@
 
 ## 通用约定
 
-- 根地址：`http://localhost:8080/api`；生产环境使用 HTTPS。
+- 根地址：`http://localhost:8081/api`；生产环境使用 HTTPS。
 - 除微信登录外均需 `Authorization: Bearer <accessToken>`。
 - JSON 成功响应：`{"code":"OK","message":"成功","data":...}`。删除、退出、撤销等无返回内容的操作 `data=null`。
 - 金额单位为**元**，最多两位小数；后端转换成整数分计算及保存。金额可传 JSON 数字或十进制字符串，前端避免二进制浮点金额运算。
@@ -43,7 +43,7 @@
 | 账本类型 kind | `PERSONAL` 个人、`SHARED` 共享 |
 | 账户 type | `DEBIT_CARD` 储蓄卡、`CREDIT_CARD` 信用卡、`CASH` 现金、`DIGITAL` 微信/支付宝、`INVESTMENT` 投资、`LIABILITY` 贷款/借入、`RECEIVABLE` 借出 |
 | 流水 type | `INCOME` 收入、`EXPENSE` 支出、`TRANSFER` 转账/还本金 |
-| 支出 category | `餐饮`、`购物`、`日用`、`交通`、`蔬菜瓜果`、`零食`、`娱乐`、`服饰`、`汽车`、`书籍`、`礼物`、`礼金` |
+| 支出 category | `餐饮`、`购物`、`日用`、`交通`、`蔬菜瓜果`、`零食`、`娱乐`、`服饰`、`汽车`、`书籍`、`礼物`、`礼金`、`借款`、`利息` |
 | 收入 category | `工资`、`奖金`、`收益`、`其他` |
 | theme | `LIGHT`、`DARK` |
 
@@ -174,7 +174,7 @@ bookId 与 accountId 独立可选；不选账本的流水仅本人可见，仍�
 {"income":12000.00,"expense":3280.00,"net":8720.00,"entryCount":7,"month":"2026-11"}
 ```
 
-`GET /statistics/yearly?year=2026[&bookId=...]` 返回 `income,expense,net,entryCount,year,months`，months 固定 12 个月，没有流水的月份为零。
+`GET /statistics/yearly?year=2026[&bookId=...]` 返回 `income,expense,net,entryCount,year,months,expenseCategories`，months 固定 12 个月，没有流水的月份为零。
 
 不传 bookId 按当前用户记录人统计，含未归属流水；传 bookId 按有权限的整个账本统计。转账、还本金、期初登记、已删除流水不计入收支及 entryCount。`/entries` 列表包含转账，所以列表 total 可与收支 entryCount 不同。前端按 entryDate 分组即可实现设计稿的每日明细。
 
@@ -448,3 +448,11 @@ POST /api/accounts 每次保存创建一个账户，同名、同银行允许重�
 ### 信用卡总额度与手动净资产
 
 新增 `creditLimit`（元，非负、最多两位小数，仅信用卡）并在账户列表、详情返回。部分更新省略保留，旧数据为空。若同时有 `availableCredit`，要求剩余额度不大于总额度。额度差不会覆盖手动提交的期初金额。前端净资产默认 `availableCredit - creditLimit`，保存为 `openingBalance=max(net,0)`、`openingDebt=max(-net,0)`。新增数据库迁移 `docs/database/add-credit-limit.sql`。完整示例和房贷调用规则见 [账户接口调用说明](ACCOUNT-API-GUIDE.md)。
+
+### 我的：年度图表
+
+调用 `GET /api/statistics/yearly?year=2026`（不传 bookId 为当前用户统计）。
+
+- 收支折线图：使用 `months`，按 1—12 月展示 `income`、`expense` 两条线，无流水月份为零。
+- 支出分类饼图：使用 `expenseCategories`，每项为 `{ "category": "餐饮", "amount": 123.45 }`，金额单位为元，按金额降序排列。空分类合并为“其他”，无支出时返回空数组，页面展示“暂无支出”。
+- 分类金额合计等于年度 `expense`；不包含收入、转账或已删除流水。切换年份时同时刷新两个图表。

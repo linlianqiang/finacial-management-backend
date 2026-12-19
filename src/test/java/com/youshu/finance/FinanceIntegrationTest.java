@@ -430,6 +430,22 @@ class FinanceIntegrationTest {
     }
 
     @Test
+    void yearlyExpenseCategoriesMatchTotalAndRespectScope() {
+        service.createEntry("owner",new EntryRequest(null,null,null,EntryType.EXPENSE,new BigDecimal("12.34"),"餐饮",DATE,null,null),null);
+        service.createEntry("owner",new EntryRequest(null,null,null,EntryType.EXPENSE,new BigDecimal("2.66"),"餐饮",DATE.plusMonths(1),null,null),null);
+        service.createEntry("owner",new EntryRequest(null,null,null,EntryType.EXPENSE,new BigDecimal("5"),"交通",DATE,null,null),null);
+        entry("member",null,null,null,EntryType.EXPENSE,"99");
+        entry("owner",null,null,null,EntryType.INCOME,"100");
+        var year=service.yearlySummary("owner",null,2026);
+        money(year,"expense","20");
+        @SuppressWarnings("unchecked") var categories=(List<Map<String,Object>>)year.get("expenseCategories");
+        assertThat(categories).hasSize(2);
+        assertThat(categories.get(0).get("category")).isEqualTo("餐饮");
+        money(categories.get(0),"amount","15"); money(categories.get(1),"amount","5");
+        assertThat((List<?>)service.yearlySummary("owner",null,2025).get("expenseCategories")).isEmpty();
+    }
+
+    @Test
     void feedbackSettingsAndYearlySummaryWork() throws Exception {
         http("owner","PUT","/api/profile/settings",Map.of("theme","DARK"),200);
         assertThat(service.settings("owner").get("theme")).isEqualTo("DARK");

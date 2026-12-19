@@ -14,7 +14,7 @@ export WECHAT_APP_SECRET='你的小程序 AppSecret'
 mvn spring-boot:run
 ```
 
-默认地址 `http://localhost:8080`。可通过 `SERVER_PORT` 修改端口，通过 `DB_PASSWORD` 设置数据库密码。环境变量由运行环境注入，项目不自动读取 `.env`。未配置微信凭证时项目仍可启动，登录返回 HTTP 503，不会伪造登录成功。
+默认地址 `http://localhost:8081`。可通过 `SERVER_PORT` 修改端口，通过 `DB_PASSWORD` 设置数据库密码。环境变量由运行环境注入，项目不自动读取 `.env`。未配置微信凭证时项目仍可启动，登录返回 HTTP 503，不会伪造登录成功。
 
 ```bash
 mvn test
@@ -64,10 +64,10 @@ Content-Type: application/json
 ### 当前用户与退出
 
 ```bash
-curl http://localhost:8080/api/auth/me \
+curl http://localhost:8081/api/auth/me \
   -H 'Authorization: Bearer 替换为accessToken'
 
-curl -X POST http://localhost:8080/api/auth/logout \
+curl -X POST http://localhost:8081/api/auth/logout \
   -H 'Authorization: Bearer 替换为accessToken'
 ```
 

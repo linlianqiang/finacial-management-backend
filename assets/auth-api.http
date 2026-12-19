@@ -1,4 +1,4 @@
-@baseUrl = http://localhost:8080
+@baseUrl = http://localhost:8081
 @code = replace-with-fresh-wx-login-code
 @token = replace-with-access-token
 

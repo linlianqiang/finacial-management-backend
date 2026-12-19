@@ -23,7 +23,7 @@ public class FinanceService {
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
-    private static final List<String> EXPENSE = List.of("餐饮", "购物", "日用", "交通", "蔬菜瓜果", "零食", "娱乐", "服饰", "汽车", "书籍", "礼物", "礼金");
+    private static final List<String> EXPENSE = List.of("餐饮", "购物", "日用", "交通", "蔬菜瓜果", "零食", "娱乐", "服饰", "汽车", "书籍", "礼物", "礼金", "借款", "利息");
     private static final List<String> INCOME = List.of("工资", "奖金", "收益", "其他");
 
     public FinanceService(JdbcTemplate db, ObjectMapper json) { this.db = db; this.json = json; }
@@ -671,6 +671,12 @@ public class FinanceService {
         var result=summary(user,bookId,LocalDate.of(year,1,1),LocalDate.of(year+1,1,1));
         List<Map<String,Object>> months=new ArrayList<>();
         for(int m=1;m<=12;m++) months.add(monthlySummary(user,bookId,YearMonth.of(year,m).toString()));
+        var scope=scope(user,bookId,false);
+        var args=new ArrayList<>(scope.args());
+        args.add(LocalDate.of(year,1,1)); args.add(LocalDate.of(year+1,1,1));
+        var categories=rows("SELECT COALESCE(NULLIF(TRIM(e.category),''),'其他') AS category, SUM(e.amount) AS amount FROM ledger_entry e WHERE "
+                +scope.sql()+" AND e.entry_date>=? AND e.entry_date<? AND e.type='EXPENSE' GROUP BY COALESCE(NULLIF(TRIM(e.category),''),'其他') ORDER BY amount DESC, category",args.toArray());
+        result.put("expenseCategories",categories.stream().map(row -> moneyFields(row,"amount")).toList());
         result.put("year",year); result.put("months",months); return result;
     }
 

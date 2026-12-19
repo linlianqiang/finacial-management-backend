@@ -1,6 +1,6 @@
 # VS Code REST Client / IntelliJ HTTP Client
 # 先调用 auth-api.http 登录，复制 accessToken；按顺序创建后替换下面的资源 ID。
-@baseUrl = http://localhost:8080/api
+@baseUrl = http://localhost:8081/api
 @token = replace-with-owner-access-token
 @memberToken = replace-with-member-access-token
 @bookId = replace-with-book-id
